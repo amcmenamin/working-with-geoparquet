@@ -1,0 +1,11 @@
+layers:
+  - name: primary_forest
+    values: [1, 7]
+  - name: natural_regen_forest
+    values: [2]
+  - name: plantation_forest
+    values: [4]
+  - name: crops_agroforestry
+    values: [5]
+  - name: other_land
+    values: [6]

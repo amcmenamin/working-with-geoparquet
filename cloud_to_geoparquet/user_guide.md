@@ -303,6 +303,24 @@ uv run python -m run_extract_geoparquet `
   --url-data-path overture
 ```
 
+### Forest Typology Catalog
+
+Export the Forest Typology STAC items that intersect `NZ_MAINLAND` from the
+Source Cooperative catalog:
+
+```powershell
+uv run python -m run_extract_geoparquet `
+  --layer-names items `
+  --url-data-path forest-typology-catalogs-source_coop `
+  --bbox-name NZ_MAINLAND `
+  --export-folder exports
+```
+
+This reads
+`https://data.source.coop/epoch/forest-typology-2020/v2_beta/items.parquet`
+and writes
+`exports/nz_mainland/forest-typology-catalogs-source_coop/items.parquet`.
+
 ## Split Geometry Types
 
 Some sources, including Overture and OpenStreetMap Layercake, can contain

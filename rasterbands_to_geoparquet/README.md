@@ -1,3 +1,9 @@
+# Introduction
+
+This code has been built around examining the Forest Typology (ForTy) datasets on source.coop https://source.coop/epoch/forest-typology-2020
+
+**While it is generic, don't consider it production code - more around playing with concepts.**
+
 # Raster Bands to GeoParquet
 
 Convert every cell in a local or cloud-hosted TIFF into a polygon row. Each
@@ -124,6 +130,28 @@ uv run raster-to-bands \
 Existing output files are protected by default. Pass `--overwrite` to replace
 them.
 
+## Create a VRT for a multi-band TIFF
+
+The `src/create_single_tiff_vrt.py` utility creates a local VRT from one
+local or HTTP(S) TIFF. The VRT keeps every source band as an individual VRT
+band. For a local TIFF, the default output uses the same path and filename
+with a `.vrt` extension.
+
+```cmd
+uv run python src\create_single_tiff_vrt.py C:\data\source.tiff
+```
+
+This creates `C:\data\source.vrt`. Existing output files are protected by
+default; pass `--overwrite` to replace one.
+
+For an HTTP(S) TIFF, provide the local output path explicitly:
+
+```cmd
+uv run python src\create_single_tiff_vrt.py ^
+  https://data.source.coop/epoch/forest-typology-2020/v2_beta/2017/60H/raster_60H_20_1_9.tif ^
+  --output C:\data\raster_60H_20_1_9.vrt
+```
+
 ## Polygonise equal-value regions
 
 `raster-polygonize` reads one band at a time and merges connected cells that
@@ -151,10 +179,164 @@ uv run raster-polygonize ^
   --output-folder exports\polygons
 ```
 
+## Merge polygons into classes
+
+`merge-and-smooth-polygons` processes every layer in the input GeoPackage by
+default. In each layer, it dissolves polygons with the same class field and
+simplifies the resulting coverage. Output layer names match the input names:
+
+```cmd
+uv run merge-and-smooth-polygons ^
+  --input-path C:\data\polygons.gpkg ^
+  --class-field typology ^
+  --output-path C:\data\merged.gpkg
+```
+
+Use `--tolerance` to control coverage simplification. Existing GeoPackages are
+reused; `--overwrite` is required only to replace a matching output layer.
+Unrelated layers in an existing output GeoPackage are preserved. All changes
+are written to a temporary GeoPackage first, so the output is replaced only
+after every selected layer succeeds. Use `--input-layer` and `--output-layer`
+when only one layer should be processed.
+A `<output-stem>_merge_and_smooth_polygons.log` file is written alongside the
+output GeoPackage.
+
+Add `--smooth` to apply Chaikin corner-cutting after coverage simplification.
+One iteration is used by default; change it with `--smoothing-iterations`.
+Each iteration increases the vertex count, and smoothing classes independently
+can introduce small gaps or overlaps between adjacent classes.
+
+```cmd
+uv run merge-and-smooth-polygons ^
+  --input-path C:\data\polygons.gpkg ^
+  --class-field typology ^
+  --output-path C:\data\merged.gpkg ^
+  --tolerance 10 ^
+  --smooth ^
+  --smoothing-iterations 2
+```
+
+Use `--smooth-only` to skip both the class dissolve and coverage
+simplification. This mode does not require `--class-field`; it preserves every
+feature and attribute and applies Chaikin smoothing directly to each polygon:
+
+```cmd
+uv run merge-and-smooth-polygons ^
+  --input-path C:\data\merged.gpkg ^
+  --output-path C:\data\smoothed.gpkg ^
+  --smooth-only ^
+  --smoothing-iterations 2
+```
+
+Forest typology example, run from the `src` folder:
+
+```cmd
+uv run python merge_and_smooth_polygons.py --input-path C:\Data\forests\forest-typology-2025\bands\raster_59H_2025.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg --tolerance 20 --smooth --smoothing-iterations 2
+```
+
+The 2024 example without optional Chaikin smoothing is:
+
+```cmd
+uv run python src\merge_and_smooth_polygons.py --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg --tolerance 10
+```
+
+## Reproject a GeoPackage
+
+`reproject-geopackage` reads every layer from an input GeoPackage, detects and
+reports each layer's source spatial reference, and writes every layer in the
+requested target spatial reference.
+
+For example, transform layers from WGS 84 / UTM zone 59S (`EPSG:32759`) to
+NZGD2000 (`EPSG:4167`):
+
+```cmd
+uv run reproject-geopackage ^
+  --input-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg ^
+  --output-path C:\Data\forests\forest-typology-2025\bands\reprojected\raster_59H_2025.gpkg ^
+  --target-crs EPSG:4167
+```
+
+The source CRS is read independently for every layer; it does not need to be
+supplied. Existing output GeoPackages are protected unless `--overwrite` is
+used. All transformed layers are first written to a temporary GeoPackage, so
+the destination is replaced only after every layer succeeds. A
+`<output-stem>_reproject_geopackage.log` file is written beside the output.
+
+The reusable `GeoPackageReprojector` class is available from
+`src.reproject_geopackage` and returns the source CRS, target CRS, and feature
+count for each layer.
+
 For a source named `source.tif`, outputs are named
 `source_band_1.parquet`, `source_band_2.parquet`, and so on. Use
 `--connectivity 8` to merge diagonally touching cells, `--include-nodata` to
 retain nodata regions, and `--overwrite` to replace existing outputs.
+
+Use `--values` to polygonize only exact matching raster values:
+
+```cmd
+uv run raster-polygonize ^
+  --input-path C:\data\scores-class.tif ^
+  --output-folder C:\data\natural ^
+  --values 1 2 7
+```
+
+Each selected value remains distinct in the output `value` column; the values
+are filtered, not combined into one class. If a band has no matching records,
+no output file or GeoPackage layer is created for it, and the skipped band is
+reported when processing finishes.
+
+Write a single-band raster to a named layer in a GeoPackage:
+
+```cmd
+uv run raster-polygonize ^
+  --input-path C:\data\scores-class.tif ^
+  --output-format gpkg ^
+  --output-path C:\data\polygons\classes.gpkg ^
+  --output-layer-name forest_classes
+```
+
+Running the command again with a different layer name adds that layer to the
+same GeoPackage and preserves existing layers. Existing layer names are
+protected by default; pass `--overwrite` to replace a matching layer. For a
+multi-band source, `_band_N` is appended to the supplied layer name.
+
+## Classify and extract threshold polygons
+
+The `utils/binary_classify_raster_extract.py` utility classifies valid cells with
+values less than or equal to `75` as `1`, treats values greater than `75` as
+`0`, merges connected class-1 cells, and exports only the class-1 polygons.
+Nodata cells are excluded.
+
+Run with the configured default TIFF:
+
+```cmd
+uv run python utils\binary_classify_raster_extract.py
+```
+
+The output defaults to the TIFF folder and uses the TIFF stem. For example:
+
+```text
+raster_60G_20_16_3_band_6.tif
+raster_60G_20_16_3_band_6.parquet
+```
+
+Export both GeoParquet and GeoPackage:
+
+```cmd
+uv run python utils\binary_classify_raster_extract.py --output-format both
+```
+
+Use another TIFF, threshold, or output folder:
+
+```cmd
+uv run python utils\binary_classify_raster_extract.py ^
+  C:\Data\input\band.tif ^
+  --threshold 75 ^
+  --output-format gpkg ^
+  --output-folder C:\Data\exports
+```
+
+Pass `--overwrite` to replace existing outputs.
 
 ## Test
 

@@ -19,3 +19,8 @@ microsoft_roads-source_coop:
   # layer_name = country code, e.g., NZL for New Zealand
   url: https://data.source.coop
   data_path: nlebovits/microsoft-ml-road-detections/road-detections/by_country/country={layer_name}/{layer_name}
+forest-typology-catalogs-source_coop:
+  # layer_name = only contains items, e.g., items.parquet
+  # https://source.coop/epoch/forest-typology-2020/v2_beta/items.parquet
+  url: https://data.source.coop
+  data_path: epoch/forest-typology-2020/v2_beta/{layer_name}.parquet

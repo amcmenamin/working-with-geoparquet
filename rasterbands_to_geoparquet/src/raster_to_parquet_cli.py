@@ -1,3 +1,14 @@
+"""Command-line interface for cell-by-cell raster-to-GeoParquet conversion.
+
+Use ``--input-path`` for a direct local TIFF or HTTP(S) URL. If omitted, the
+source is assembled from the catalogue path options.
+
+Example::
+
+    uv run rasterbands-to-geoparquet --input-path C:\\data\\source.tif ^
+      --export-path C:\\data\\source.parquet
+"""
+
 from __future__ import annotations
 
 import argparse

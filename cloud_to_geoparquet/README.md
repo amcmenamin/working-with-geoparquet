@@ -219,6 +219,24 @@ uv run python -m src.run_extract_geoparquet --layer-names land_cover --theme bas
 uv run python -m src.run_extract_geoparquet --layer-names buildings --url-data-path openstreetmap-layerlake --split-geometry-types
 ```
 
+### Forest Typology Catalog
+
+Export the Forest Typology STAC items that intersect `NZ_MAINLAND` from the
+Source Cooperative catalog:
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+	--layer-names items `
+	--url-data-path forest-typology-catalogs-source_coop `
+	--bbox-name NZ_MAINLAND `
+	--export-folder exports
+```
+
+This reads
+`https://data.source.coop/epoch/forest-typology-2020/v2_beta/items.parquet`
+and writes
+`exports/nz_mainland/forest-typology-catalogs-source_coop/items.parquet`.
+
 Without `--layer-names`, `--theme` selects every configured layer whose theme
 matches the supplied value. With `--layer-names`, it overrides the source theme
 for those explicit layer types. For example, `--layer-names land_cover --theme

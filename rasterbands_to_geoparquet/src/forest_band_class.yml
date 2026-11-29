@@ -1,0 +1,42 @@
+layers:
+  primary_forest:
+    class_name: Primary forest (mature / regrowing)
+    definition: >-
+      Natural forest of native species with no visible indications of
+      human-caused disturbance.
+    example: Old-growth native forest, e.g. Fiordland, Te Urewera
+
+  natural_regen_forest:
+    class_name: Naturally regenerating forest
+    definition: >-
+      Forest established mainly by natural regeneration, including secondary
+      forest recovering from disturbance and mixed forest where natural
+      regrowth dominates.
+    example: Mānuka/kānuka regrowth, logged-over native forest
+
+  planted_forest:
+    class_name: Planted forest
+    definition: >-
+      Forest established mainly by planting or seeding, with an operational
+      rotation period of more than 40 years.
+    example: Long-rotation or restoration plantings
+
+  plantation_forest:
+    class_name: Plantation forest
+    definition: >-
+      Intensively managed forest with one or two species, even age and regular
+      spacing, on a rotation of 40 years or less.
+    example: Radiata pine plantations (roughly 28-year rotation)
+
+  crops_agroforestry:
+    class_name: Tree crops and agroforestry
+    definition: >-
+      Agricultural plantations producing commodities other than wood, such as
+      oil palm, rubber or fruit orchards, including agroforestry. Under the
+      EUDR this counts as agricultural land use.
+    example: Kiwifruit, avocado and apple orchards
+
+  other_land:
+    class_name: OtherLand
+    definition: ""
+    example: Other land types

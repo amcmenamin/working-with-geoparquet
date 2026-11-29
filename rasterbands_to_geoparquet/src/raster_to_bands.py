@@ -1,3 +1,11 @@
+"""Split a multiband raster into one single-band GeoTIFF per source band.
+
+Local paths and HTTP(S) raster URLs are supported. Output files are named
+``<source>_band_<number>.tif`` and retain source raster metadata, band tags,
+band descriptions, CRS, and transform. Writes are atomic, and existing files
+are protected unless overwrite is enabled.
+"""
+
 from __future__ import annotations
 
 import os
@@ -15,6 +23,8 @@ from src.raster_to_parquet import (
 
 @dataclass(frozen=True)
 class BandSplitResult:
+    """Paths and source information produced by a band split."""
+
     source: str
     output_paths: tuple[Path, ...]
 
@@ -25,10 +35,13 @@ class BandSplitResult:
 
 @dataclass(frozen=True)
 class RasterToBands:
+    """Split each source raster band into a separate local GeoTIFF."""
+
     output_folder: Path
     overwrite: bool = False
 
     def split(self, source: str | Path) -> BandSplitResult:
+        """Split a local or HTTP(S) raster into numbered band TIFFs."""
         source_string = normalize_raster_source(source)
         self.output_folder.mkdir(parents=True, exist_ok=True)
         source_name = Path(urlparse(source_string).path).stem or "raster"

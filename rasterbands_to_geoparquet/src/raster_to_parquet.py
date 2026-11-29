@@ -1,3 +1,11 @@
+"""Convert every raster cell and band value into a GeoParquet row.
+
+Each output row contains the polygon footprint of one source cell plus one
+``band_N`` column for every raster band. Local paths and HTTP(S) raster URLs
+are supported. Conversion is windowed, and ``row_group_size`` controls both
+the approximate processing batch size and Parquet row-group size.
+"""
+
 from __future__ import annotations
 
 import json
@@ -23,6 +31,8 @@ DEFAULT_DATA_PATH = "https://data.source.coop/epoch/forest-typology-2020/"
 
 @dataclass(frozen=True)
 class ConversionResult:
+    """Summary of a completed raster-to-GeoParquet conversion."""
+
     source: str
     export_path: Path
     band_count: int
@@ -31,6 +41,8 @@ class ConversionResult:
 
 @dataclass(frozen=True)
 class RasterToParquet:
+    """Configure and run windowed raster-to-GeoParquet conversion."""
+
     row_group_size: int = 100_000
 
     def __post_init__(self) -> None:
@@ -42,6 +54,7 @@ class RasterToParquet:
         source: str | Path,
         export_path: str | Path,
     ) -> ConversionResult:
+        """Convert a local or HTTP(S) raster into one GeoParquet file."""
         return raster_to_geoparquet(
             source,
             export_path,
@@ -56,6 +69,7 @@ def build_raster_path(
     location: str,
     tile_name: str,
 ) -> str:
+    """Build a local or HTTP(S) raster path from catalogue components."""
     parts = (version, str(year), location, tile_name)
     base = str(data_path)
     if urlparse(base).scheme in {"http", "https"}:
@@ -64,6 +78,7 @@ def build_raster_path(
 
 
 def normalize_raster_source(source: str | Path) -> str:
+    """Normalize known catalogue URLs to their direct data endpoint."""
     source_string = str(source)
     parsed = urlparse(source_string)
     if parsed.hostname == "source.coop":
@@ -114,6 +129,7 @@ def _window_geodataframe(dataset: DatasetReader, window: Window) -> gpd.GeoDataF
 
 
 def set_dataset_bbox(schema: pa.Schema, bounds: Sequence[float]) -> pa.Schema:
+    """Set the dataset bounding box in a GeoParquet Arrow schema."""
     metadata = dict(schema.metadata or {})
     geo = json.loads(metadata[b"geo"])
     primary_column = geo["primary_column"]
@@ -128,6 +144,11 @@ def raster_to_geoparquet(
     *,
     row_group_size: int = 100_000,
 ) -> ConversionResult:
+    """Convert all cells in a raster to polygons and write GeoParquet.
+
+    The output is written atomically. All cells are retained, including values
+    equal to a source band's nodata value.
+    """
     if row_group_size < 1:
         raise ValueError("row_group_size must be at least 1")
 

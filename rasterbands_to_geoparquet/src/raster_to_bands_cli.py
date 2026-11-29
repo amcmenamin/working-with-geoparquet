@@ -1,3 +1,14 @@
+"""Command-line interface for splitting a raster into single-band GeoTIFFs.
+
+Use ``--input-path`` for a direct local TIFF or HTTP(S) URL. If omitted, the
+source is assembled from the catalogue path options.
+
+Example::
+
+    uv run raster-to-bands --input-path C:\\data\\source.tif ^
+      --output-folder C:\\data\\bands
+"""
+
 from __future__ import annotations
 
 import argparse

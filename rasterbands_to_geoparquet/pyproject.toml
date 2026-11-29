@@ -9,14 +9,19 @@ dependencies = [
     "numpy>=2.0",
     "pandas>=2.2",
     "pyarrow>=17",
+    "pyproj>=3.7",
     "rasterio>=1.4",
     "shapely>=2.0",
+    "pyyaml>=6",
+    "shapelysmooth>=0.2.1",
 ]
 
 [project.scripts]
 rasterbands-to-geoparquet = "src.raster_to_parquet_cli:main"
 raster-to-bands = "src.raster_to_bands_cli:main"
 raster-polygonize = "src.raster_polygonize_cli:main"
+merge-and-smooth-polygons = "src.merge_and_smooth_polygons:main"
+reproject-geopackage = "src.reproject_geopackage:main"
 
 [build-system]
 requires = ["hatchling"]
