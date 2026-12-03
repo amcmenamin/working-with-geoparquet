@@ -1,0 +1,446 @@
+"""Merge polygons by a class field."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+from pyproj import CRS
+
+from src.geopackage_processing import (
+    GeoPackageProcessResult,
+    LayerProcessResult,
+    close_logging,
+    configure_logging,
+    logger,
+    process_geopackage,
+    write_layer,
+)
+from src.smooth_polygons import metric_crs, simplify_polygons_metric
+
+
+def merge_polygons(
+    polygons: gpd.GeoDataFrame,
+    class_field: str,
+) -> gpd.GeoDataFrame:
+    """Merge edge-connected polygons with the same ``class_field`` value."""
+    if not class_field:
+        raise ValueError("class_field must not be empty")
+    if class_field not in polygons.columns:
+        raise ValueError(f"Field not found: {class_field}")
+    if polygons.geometry.name not in polygons.columns:
+        raise ValueError("Input must contain a geometry column")
+
+    geometry_name = polygons.geometry.name
+    frame = polygons[[class_field, geometry_name]]
+    frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
+    invalid = ~frame.geometry.is_valid
+    if invalid.any():
+        logger.info("Repairing %s invalid geometries before dissolve", invalid.sum())
+        frame = frame.copy()
+        frame.loc[invalid, geometry_name] = frame.geometry[invalid].make_valid()
+
+    # Polygonised rasters are already one polygon per connected patch inside a
+    # tile, so only polygons that meet a neighbour (tile seams, UTM zone
+    # overlaps) need a union. Grouping intersecting polygons first avoids one
+    # enormous union per class. Exploding each union splits polygons that only
+    # touch at a corner, because a valid polygon cannot pinch at a point.
+    classes: list[object] = []
+    geometries: list[object] = []
+    for value, part in frame.groupby(class_field, dropna=False, sort=True):
+        merged = _union_touching(np.asarray(part.geometry.values))
+        logger.info(
+            "Class %s: %s polygons -> %s after union of touching polygons",
+            value,
+            len(part),
+            len(merged),
+        )
+        classes.extend([value] * len(merged))
+        geometries.extend(merged)
+    dissolved = gpd.GeoDataFrame(
+        {class_field: classes, geometry_name: geometries},
+        geometry=geometry_name,
+        crs=polygons.crs,
+    )
+    exploded = dissolved.explode(index_parts=False, ignore_index=True)
+    # make_valid can emit lines or points; keep the layer purely polygonal so
+    # it matches the POLYGON type declared in the GeoPackage.
+    return exploded[exploded.geom_type == "Polygon"].reset_index(drop=True)
+
+
+def _union_touching(geometries: np.ndarray) -> list[object]:
+    """Union each group of intersecting geometries; keep the rest as-is."""
+    if len(geometries) < 2:
+        return list(geometries)
+    left, right = shapely.STRtree(geometries).query(
+        geometries, predicate="intersects"
+    )
+    pairs = left < right
+    parent = np.arange(len(geometries))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for a, b in zip(left[pairs], right[pairs]):
+        root_a, root_b = find(a), find(b)
+        if root_a != root_b:
+            parent[root_b] = root_a
+    roots = np.array([find(index) for index in range(len(geometries))])
+
+    merged: list[object] = []
+    for root in np.unique(roots):
+        members = geometries[roots == root]
+        merged.append(members[0] if len(members) == 1 else shapely.union_all(members))
+    return merged
+
+
+def _log_vertices(stage: str, polygons: gpd.GeoDataFrame) -> None:
+    counts = shapely.get_num_coordinates(polygons.geometry.values)
+    logger.info(
+        "%s: features: %s; max vertices per polygon: %s; total vertices: %s",
+        stage,
+        len(polygons),
+        int(counts.max()) if len(polygons) else 0,
+        int(counts.sum()),
+    )
+
+
+def _require_finite(frame: gpd.GeoDataFrame, operation: str) -> None:
+    if len(frame) and not np.isfinite(frame.total_bounds).all():
+        raise ValueError(
+            f"{operation} produced non-finite coordinates; "
+            "check the source spatial reference"
+        )
+
+
+def merge_folder_geopackages(
+    input_folder: str | Path,
+    output_path: str | Path,
+    input_layer: str,
+    class_field: str,
+    *,
+    output_layer: str | None = None,
+    target_crs: str | int = "EPSG:4167",
+    processing_crs: str | int = "EPSG:2193",
+    simplify_tolerance: float = 0.0,
+    overwrite: bool = False,
+) -> GeoPackageProcessResult:
+    """Combine one layer from every matching GeoPackage in a folder.
+
+    Each layer is reprojected to the metric ``processing_crs``, merged and
+    simplified there (``simplify_tolerance`` is in metres), and only then
+    transformed to ``target_crs``.
+    """
+    source_folder = Path(input_folder)
+    destination = Path(output_path)
+    if not source_folder.is_dir():
+        raise NotADirectoryError(f"Input folder does not exist: {source_folder}")
+    if not input_layer:
+        raise ValueError("--input-layer is required when --input-path is a folder")
+    if destination.exists() and not overwrite:
+        raise FileExistsError(
+            f"Output GeoPackage already exists: {destination}; "
+            "pass --overwrite to replace it"
+        )
+    try:
+        target = CRS.from_user_input(target_crs)
+    except Exception as error:
+        raise ValueError(f"Invalid target spatial reference: {target_crs}") from error
+    processing = metric_crs(processing_crs)
+    if simplify_tolerance < 0:
+        raise ValueError("simplify tolerance must be non-negative")
+
+    source_files = sorted(source_folder.glob("*.gpkg"))
+    source_files = [
+        path
+        for path in source_files
+        if path.resolve() != destination.resolve()
+    ]
+    frames: list[gpd.GeoDataFrame] = []
+    skipped: list[Path] = []
+    for source in source_files:
+        layer_names = gpd.list_layers(source)["name"].tolist()
+        if input_layer not in layer_names:
+            skipped.append(source)
+            logger.info("Skipping %s; layer not found: %s", source, input_layer)
+            continue
+        frame = gpd.read_file(source, layer=input_layer)
+        if frame.crs is None:
+            raise ValueError(
+                f"Layer '{input_layer}' in {source} has no source spatial reference"
+            )
+        source_crs = CRS.from_user_input(frame.crs)
+        logger.info(
+            "Reading %s (layer: %s); source CRS: %s; processing CRS: %s",
+            source,
+            input_layer,
+            source_crs.to_string(),
+            processing.to_string(),
+        )
+        transformed = frame.to_crs(processing)
+        _require_finite(
+            transformed,
+            f"Reprojecting {source} from {source_crs.to_string()} to "
+            f"{processing.to_string()}",
+        )
+        logger.info(
+            "Reprojected bounds for %s: %s",
+            source,
+            transformed.total_bounds.round(2).tolist(),
+        )
+        frames.append(transformed)
+
+    if not frames:
+        raise ValueError(
+            f"Layer '{input_layer}' was not found in any GeoPackage in "
+            f"{source_folder}"
+        )
+
+    geometry_name = frames[0].geometry.name
+    combined = gpd.GeoDataFrame(
+        pd.concat(frames, ignore_index=True),
+        geometry=geometry_name,
+        crs=frames[0].crs,
+    )
+    merged = merge_polygons(combined, class_field)
+    _log_vertices("Merged", merged)
+    simplified = simplify_polygons_metric(merged, simplify_tolerance)
+    if simplify_tolerance:
+        _log_vertices("Simplified", simplified)
+    output = simplified.to_crs(target)
+    _require_finite(
+        output, f"Reprojecting from {processing.to_string()} to {target.to_string()}"
+    )
+    target_layer = output_layer or input_layer
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        prefix=f"{destination.stem}_process_",
+        suffix=".gpkg",
+        dir=destination.parent,
+        delete=False,
+    ) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+    temporary_path.unlink()
+    try:
+        write_layer(output, temporary_path, target_layer)
+        os.replace(temporary_path, destination)
+    except Exception:
+        temporary_path.unlink(missing_ok=True)
+        raise
+
+    logger.info("Output bounds: %s", output.total_bounds.round(6).tolist())
+    logger.info(
+        "Combined layer %s from %s GeoPackages; skipped %s; "
+        "target CRS: %s; input features: %s; output features: %s",
+        input_layer,
+        len(frames),
+        len(skipped),
+        target.to_string(),
+        len(combined),
+        len(output),
+    )
+    return GeoPackageProcessResult(
+        output_path=destination,
+        layers=(
+            LayerProcessResult(
+                input_layer=input_layer,
+                output_layer=target_layer,
+                input_feature_count=len(combined),
+                output_feature_count=len(output),
+            ),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class GeoPackagePolygonMerger:
+    """Merge polygon classes in selected layers of a GeoPackage."""
+
+    input_path: Path
+    output_path: Path
+    class_field: str
+    overwrite: bool = False
+    input_layer: str | None = None
+    output_layer: str | None = None
+    simplify_tolerance: float = 0.0
+    processing_crs: str | int = "EPSG:2193"
+
+    def _process(self, polygons: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        merged = merge_polygons(polygons, self.class_field)
+        _log_vertices("Merged", merged)
+        if not self.simplify_tolerance:
+            return merged
+        simplified = simplify_polygons_metric(
+            merged,
+            self.simplify_tolerance,
+            processing_crs=self.processing_crs,
+        )
+        _log_vertices("Simplified", simplified)
+        return simplified
+
+    def merge(self) -> GeoPackageProcessResult:
+        """Merge selected layers atomically."""
+        return process_geopackage(
+            self.input_path,
+            self.output_path,
+            self._process,
+            input_layer=self.input_layer,
+            output_layer=self.output_layer,
+            selected_output_suffix="_merged",
+            overwrite=self.overwrite,
+        )
+
+
+LayerMergeResult = LayerProcessResult
+GeoPackageMergeResult = GeoPackageProcessResult
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Merge GeoPackage polygons into classes."
+    )
+    parser.add_argument("--input-path", type=Path, required=True)
+    parser.add_argument(
+        "--input-layer",
+        help="Process only this layer; all layers are processed by default.",
+    )
+    parser.add_argument("--class-field", required=True)
+    parser.add_argument(
+        "--output-path",
+        type=Path,
+        help=(
+            "Output GeoPackage. Required for file input; defaults to "
+            "merged_<input-layer>.gpkg in a folder input."
+        ),
+    )
+    parser.add_argument(
+        "--output-layer",
+        help="Output name for --input-layer; all-layer mode preserves names.",
+    )
+    parser.add_argument(
+        "--target-crs",
+        default="EPSG:4167",
+        help=(
+            "Folder mode output CRS, applied after merging and "
+            "simplifying (default: EPSG:4167)."
+        ),
+    )
+    parser.add_argument(
+        "--processing-crs",
+        default="EPSG:2193",
+        help=(
+            "Metric CRS used to merge and simplify before transforming to "
+            "--target-crs (default: EPSG:2193). File input already in a "
+            "metric CRS is simplified in its own CRS."
+        ),
+    )
+    parser.add_argument(
+        "--simplify-tolerance",
+        type=float,
+        default=0.0,
+        help=(
+            "Coverage simplification tolerance in metres; 0 disables it "
+            "(default: 0). The raster pixel size is a sensible starting value."
+        ),
+    )
+    parser.add_argument("--overwrite", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    output_path = args.output_path
+    if args.input_path.is_dir() and output_path is None:
+        if not args.input_layer:
+            print(
+                "Error: --input-layer is required when --input-path is a folder",
+                file=sys.stderr,
+            )
+            return 1
+        output_path = args.input_path / f"merged_{args.input_layer}.gpkg"
+    if output_path is None:
+        print("Error: --output-path is required for GeoPackage file input", file=sys.stderr)
+        return 1
+    log_path = configure_logging(output_path, "merge_polygons")
+    logger.info("Input path: %s", args.input_path)
+    logger.info("Output GeoPackage: %s", Path(output_path).resolve())
+    try:
+        print(f"Processing GeoPackage path: {args.input_path}")
+        print(f"Output GeoPackage: {Path(output_path).resolve()}")
+        if args.input_path.is_dir():
+            if not args.input_layer:
+                raise ValueError(
+                    "--input-layer is required when --input-path is a folder"
+                )
+            result = merge_folder_geopackages(
+                args.input_path,
+                output_path,
+                args.input_layer,
+                args.class_field,
+                output_layer=args.output_layer,
+                target_crs=args.target_crs,
+                processing_crs=args.processing_crs,
+                simplify_tolerance=args.simplify_tolerance,
+                overwrite=args.overwrite,
+            )
+        else:
+            result = GeoPackagePolygonMerger(
+                input_path=args.input_path,
+                output_path=output_path,
+                class_field=args.class_field,
+                overwrite=args.overwrite,
+                input_layer=args.input_layer,
+                output_layer=args.output_layer,
+                simplify_tolerance=args.simplify_tolerance,
+                processing_crs=args.processing_crs,
+            ).merge()
+    except (FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as error:
+        logger.error("%s", error)
+        print(f"Error: {error}", file=sys.stderr)
+        print(f"Log: {log_path}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        logger.error("Interrupted; no output was written")
+        print("Interrupted; no output was written", file=sys.stderr)
+        return 130
+    except Exception as error:
+        logger.exception("Failed: %s", error)
+        print(f"Error: {error}", file=sys.stderr)
+        print(f"Log: {log_path}", file=sys.stderr)
+        return 1
+    else:
+        for layer in result.layers:
+            logger.info(
+                "Wrote layer %s to %s; input features: %s; output features: %s",
+                layer.output_layer,
+                result.output_path.resolve(),
+                layer.input_feature_count,
+                layer.output_feature_count,
+            )
+            print(
+                f"Layer: {layer.output_layer}; "
+                f"input features: {layer.input_feature_count}; "
+                f"output features: {layer.output_feature_count}"
+            )
+        print(f"GeoPackage: {result.output_path}")
+        print(f"Log: {log_path}")
+        return 0
+    finally:
+        close_logging()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

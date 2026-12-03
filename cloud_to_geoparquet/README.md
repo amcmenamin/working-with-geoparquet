@@ -101,6 +101,123 @@ table, such as `airport` or `building_point`. The export stops with an error if
 the target table already exists. `--split-geometry-types` is available only
 for Parquet exports.
 
+## Create STAC GeoParquet
+
+Create a STAC GeoParquet file from one STAC Collection JSON:
+
+```powershell
+uv run python -m src.run_create_stac `
+  stac_examples\collection.json `
+  stac_examples\items.parquet
+```
+
+By default, the output contains one generated row per Collection. Each row uses
+the Collection spatial extent for its geometry and bbox and includes its
+absolute asset hrefs. The complete Collection JSON is also stored under the
+`stac-geoparquet` metadata key.
+
+The same command accepts a top-level local or HTTP(S) Catalog. It follows each
+direct child layer Catalog, reads its direct `collection.json` child, resolves
+Collection asset hrefs to absolute URLs, and stores all discovered Collections
+in one file:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\items.parquet `
+  --overwrite
+```
+
+Deeper historical Catalog children are not traversed by default.
+
+### Full Recursive LINZ Example
+
+Add `--recursive-catalogs` to process each Catalog's direct Collections first
+and then follow its child Catalog links recursively. This complete example
+starts at the LINZ root Catalog, writes Collection-derived rows, and replaces
+an existing output:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\all-collections.parquet `
+  --catalog-depth collection `
+  --recursive-catalogs `
+  --overwrite
+```
+
+For an `airport` branch, traversal follows this structure:
+
+```text
+data/catalog.json
+└── airport/catalog.json
+    ├── latest/collection.json
+    │   └── airport.parquet
+    └── commit_prefix=a/catalog.json
+        └── commit=a30006782f863ae93a19e1f78adffa30c89f6e8f/collection.json
+            └── airport.parquet
+```
+
+The direct `latest/collection.json` is processed before the
+`commit_prefix=a/catalog.json` branch, even if the Catalog links appear in a
+different order. The same Collection-first ordering is applied at every nested
+Catalog level.
+
+Recursive traversal retains the existing duplicate Collection ID check and
+stops if two locations publish the same ID. Catalogs or Collections that
+return an HTTP error are skipped with an explicit warning; malformed accessible
+STAC documents still stop the export. Starting at a large root Catalog may
+issue many HTTP requests and include both current and historical Collections.
+Rows with coordinates outside CRS84 bounds are skipped and reported because
+they cannot be written as valid STAC GeoParquet geometry without a reliable
+source CRS. Their Collection JSON remains available in file metadata.
+Progress is printed while each layer Catalog and Collection is processed. The
+same messages are written beside the output using its filename stem, such as
+`stac_examples\items.log` for `stac_examples\items.parquet`.
+
+### Choose Collection Or Item Assets
+
+The existing `--catalog-depth` option controls where output assets come from:
+
+| Asset behavior | Option | Output |
+| --- | --- | --- |
+| Process Collection assets (`true`) | `--catalog-depth collection` | One generated row per Collection, using its `assets` object |
+| Process Collection assets (`false`) | `--catalog-depth item` | Follow every Collection `rel=item` link and write one row per Item, using the Item's `assets` object |
+
+`collection` is the default.
+
+For the LINZ GeoParquet Catalog, process assets such as
+`assets.parquet.href` directly from each Collection:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\linz-collections.parquet `
+  --catalog-depth collection `
+  --overwrite
+```
+
+For the Digital Atlas Catalog, follow each Collection's `rel=item` links and
+process GeoParquet assets from the linked Item JSON documents:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://digital-atlas.s3.amazonaws.com/stac/public_stac/boundary_catalog/catalog.json `
+  stac_examples\digital-atlas-items.parquet `
+  --catalog-depth item `
+  --overwrite
+```
+
+Item properties such as `proj:epsg`, timestamps, and table metadata are
+flattened to top-level Parquet columns. Relative Item asset hrefs are resolved
+against the Item JSON location; already absolute HTTPS and S3 hrefs are
+retained.
+
+Use `--overwrite` to delete and replace an existing output file. Without that
+option, the existing file is retained and a clear message is printed and
+written to the sibling log. If another application has the output open, the
+command reports that the file is in use without printing a Python traceback.
+
 ## Create A Local GeoParquet Catalog
 
 Use `--create-catalog` to keep the normal GeoParquet exports and create a
@@ -177,13 +294,33 @@ SELECT * FROM airport;
 ### Catalog An Existing Local Folder
 
 Use `--catalog-folder` to scan the top-level `*.parquet` files in an existing
-folder and create `catalog.duckdb` in that folder:
+folder and create only `catalog.duckdb` in that folder. For example, given:
+
+```text
+C:\Data\geoparquet
+├── airport.parquet
+├── building.parquet
+└── road.parquet
+```
+
+Run:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
-	--catalog-folder C:\Data\temp\topographic-data-dev-67-full
+	--catalog-folder C:\Data\geoparquet
 ```
 
+The resulting folder is:
+
+```text
+C:\Data\geoparquet
+├── catalog.duckdb
+├── airport.parquet
+├── building.parquet
+└── road.parquet
+```
+
+This mode does not download, export, copy, or replace the Parquet files.
 Each file stem becomes its view name, such as `airport.parquet` becoming
 `airport`. Existing view definitions are refreshed and unrelated catalog views
 remain. Local files use `source_kind = 'local'` and do not add `downloads`

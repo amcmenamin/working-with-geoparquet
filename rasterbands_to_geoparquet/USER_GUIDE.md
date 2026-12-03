@@ -15,12 +15,11 @@ The main control point for the Forest Typology workflow is
 2. Creates local VRT files for those TIFFs.
 3. Classifies each raster using selected bands and a minimum confidence value.
 4. Converts selected classification values into polygon layers in GeoPackages.
-5. Merges and simplifies polygons by class.
-6. Optionally smooths polygon boundaries.
+5. Merges polygons by class.
+6. Simplifies and smooths polygon boundaries.
 7. Reprojects the final GeoPackage to the requested coordinate reference system.
 
-The code is intended for exploration and analysis rather than as production
-software. Check the generated logs and output data before using results in
+Check the generated logs and output data before using results in
 downstream analysis.
 
 ## Prerequisites
@@ -101,37 +100,58 @@ uv run python src\classify_and_export_forest_typology.py `
   --output-folder C:\Data\forests\forest-typology-2024
 ```
 
-### 2. Merge and simplify polygons
+### 2. Merge polygons
 
 Use the `value` field to merge the polygon classes in a generated GeoPackage:
 
 ```powershell
-uv run python src\merge_and_smooth_polygons.py `
+uv run python src\merge_polygons.py `
   --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg `
   --class-field value `
-  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg `
-  --tolerance 10
+  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg
 ```
 
-The command dissolves connected polygons with the same class value and applies
-coverage simplification. A tolerance of `10` simplifies boundaries by roughly
-10 units of the source CRS. Use a smaller tolerance to preserve more detail or
-`0` to avoid simplification.
+The command dissolves polygons that share an edge and have the same class
+value. Disconnected polygons and polygons that touch only at a point remain
+separate features.
 
 The output contains one merged layer for each input layer. A log file named
-`raster_60H_2024_utm_merge_and_smooth_polygons.log` is written beside the
+`raster_60H_2024_utm_merge_polygons.log` is written beside the
 output GeoPackage. Existing output layers are protected unless `--overwrite`
 is supplied.
 
-To apply optional Chaikin boundary smoothing after simplification:
+To combine one layer from multiple GeoPackages in a folder, use the folder as
+the input path and specify the layer. Files without that layer are skipped:
 
 ```powershell
-uv run python src\merge_and_smooth_polygons.py `
-  --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg `
-  --class-field value `
-  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg `
+uv run python src\merge_polygons.py `
+  --input-path C:\Data\forests\forest-typology-2024\tiles `
+  --input-layer primary_forest `
+  --class-field value
+```
+
+This writes `merged_primary_forest.gpkg` in the input folder by default. Use
+`--output-path` to choose a different destination. Matching layers are
+transformed to `EPSG:2193` (`--processing-crs`) as they are read, merged and
+simplified in metres, and the result is transformed to `EPSG:4167`
+(`--target-crs`) before it is written.
+
+Add `--simplify-tolerance` to reduce the vertex count of the merged polygons.
+The value is in metres; start with the raster pixel size (for example `10`).
+Values below the pixel size have no effect. Shared boundaries are simplified
+once, so neighbouring classes stay gap and overlap free. The log reports the
+vertex counts before and after simplification.
+
+To simplify coverage and apply Chaikin boundary smoothing, run the separate
+smoothing command. Each layer is temporarily transformed to `EPSG:2193`, so
+tolerance is measured in metres, then returned to its original CRS for output.
+Use `--processing-crs` to select another temporary CRS:
+
+```powershell
+uv run python src\smooth_polygons.py `
+  --input-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg `
+  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_smoothed.gpkg `
   --tolerance 10 `
-  --smooth `
   --smoothing-iterations 2
 ```
 
@@ -162,13 +182,14 @@ layers exported, skipped existing layers, feature counts, and errors. A
 successful run should leave:
 
 1. One or more classified GeoPackages in the year output folder.
-2. A merged and simplified GeoPackage in the `combined` folder.
+2. A merged GeoPackage in the `combined` folder.
 3. A reprojected GeoPackage suitable for use in the target CRS.
 
 Use the command-line help to review all available options:
 
 ```powershell
 uv run python src\classify_and_export_forest_typology.py --help
-uv run python src\merge_and_smooth_polygons.py --help
+uv run python src\merge_polygons.py --help
+uv run python src\smooth_polygons.py --help
 uv run python src\reproject_geopackage.py --help
 ```

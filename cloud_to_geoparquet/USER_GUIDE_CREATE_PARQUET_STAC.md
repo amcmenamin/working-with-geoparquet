@@ -1,0 +1,476 @@
+# User Guide: Create STAC GeoParquet
+
+This guide covers `create_parquet_stac.py`, which reads STAC JSON documents
+(Catalogs, Collections and Items) and writes them into a single
+STAC GeoParquet file. The command-line entry point is `run_create_stac.py`.
+
+The output is a metadata-only index: it records where data lives (asset
+hrefs), what area it covers (geometry and bbox) and when it applies
+(datetimes). It does not copy the underlying rasters or GeoParquet data.
+
+Run the commands in this guide from the `cloud_to_geoparquet` project root.
+
+## Contents
+
+- [Quick Start](#quick-start)
+- [STAC Concepts Used By The Tool](#stac-concepts-used-by-the-tool)
+- [Command-Line Options](#command-line-options)
+- [How Catalogs Are Traversed](#how-catalogs-are-traversed)
+- [Collection Depth And Item Depth](#collection-depth-and-item-depth)
+- [Worked Examples](#worked-examples)
+- [Output File](#output-file)
+- [Querying The Output](#querying-the-output)
+- [Errors, Warnings And Skipped Rows](#errors-warnings-and-skipped-rows)
+- [Using The Python API](#using-the-python-api)
+- [References](#references)
+
+## Quick Start
+
+Install dependencies and view the options:
+
+```powershell
+uv sync
+uv run python -m src.run_create_stac --help
+```
+
+Convert one local Collection:
+
+```powershell
+uv run python -m src.run_create_stac `
+  stac_examples\collection.json `
+  stac_examples\items.parquet
+```
+
+Convert a whole remote Catalog, replacing any existing output:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\linz-collections.parquet `
+  --overwrite
+```
+
+The command prints the output path when it finishes. Progress is written to
+the console and to a log file beside the output (`linz-collections.log`).
+
+## STAC Concepts Used By The Tool
+
+STAC JSON documents form a tree joined by `links`:
+
+| Document | `type` value | What the tool uses |
+| --- | --- | --- |
+| Catalog | `Catalog` | `rel=child` links to Collections or further Catalogs |
+| Collection | `Collection` | `id`, `extent`, `assets`, `links`, and `rel=item` links |
+| Item | `Feature` | `id`, `bbox`, `geometry`, `properties`, `assets`, `links` |
+
+A Catalog `rel=child` link can point to either a Collection or another
+Catalog. The tool decides which by the file name in the href:
+
+- An href ending in `collection.json` is treated as a **Collection**.
+- Any other child href is treated as a **Catalog**.
+
+The document's `type` is then checked after it is loaded, so a mislabelled
+child stops the run with a clear error.
+
+## Command-Line Options
+
+```text
+run_create_stac source output [--overwrite]
+                              [--catalog-depth {collection,item}]
+                              [--recursive-catalogs]
+```
+
+| Argument | Description |
+| --- | --- |
+| `source` | Local path or HTTP(S) URL of a `collection.json` or `catalog.json`. |
+| `output` | Destination `.parquet` path. Parent folders are created if needed. |
+| `--overwrite` | Delete and replace the output if it already exists. Without it, an existing file is kept and the command exits with an error. |
+| `--catalog-depth collection` | Default. Write one row per Collection, using the Collection's `assets`. |
+| `--catalog-depth item` | Follow each Collection's `rel=item` links and write one row per Item, using the Item's `assets`. |
+| `--recursive-catalogs` | Follow child Catalog links at every level, processing each Catalog's Collections before its child Catalogs. |
+
+## How Catalogs Are Traversed
+
+The tool first loads `source` and checks its `type`:
+
+- **Collection**: that single Collection is used. No traversal happens.
+- **Catalog**: Collections are discovered using one of the modes below.
+- Anything else stops the run.
+
+### Default Mode (No `--recursive-catalogs`)
+
+The default mode is shallow and fast. It looks at the root Catalog's
+`rel=child` links and picks one of two patterns:
+
+1. **The root has direct Collection children.** Every child ending in
+   `collection.json` is read. Child Catalogs at the root are ignored.
+   This suits the LINZ imagery Catalog, which lists hundreds of
+   Collections directly.
+
+   ```text
+   catalog.json
+   ├── auckland/auckland-central_2023_0.06m/rgb/2193/collection.json   ← read
+   ├── auckland/auckland-coast_2023_0.05m/rgb/2193/collection.json     ← read
+   └── ...
+   ```
+
+2. **The root has only Catalog children ("layer Catalogs").** Each child
+   Catalog is loaded, and its direct `collection.json` children are read.
+   Deeper Catalogs below a layer Catalog are not followed. This suits the
+   LINZ GeoParquet Catalog, where each layer has a `latest` Collection plus
+   historical Catalogs.
+
+   ```text
+   data/catalog.json
+   └── airport/catalog.json                    ← layer Catalog
+       ├── latest/collection.json              ← read
+       └── commit_prefix=a/catalog.json        ← not followed
+   ```
+
+In pattern 2, every root child must be a Catalog; a root child that loads as
+something else stops the run.
+
+### Recursive Mode (`--recursive-catalogs`)
+
+Recursive mode visits the whole tree. At **every** Catalog it runs the same
+loop:
+
+1. Split the `rel=child` links into Collections (`collection.json`) and
+   Catalogs (everything else).
+2. Read all the direct Collections first.
+3. Then descend into each child Catalog and repeat from step 1.
+
+Collections are always processed before child Catalogs at each level, whatever
+order the links appear in the JSON. For the LINZ GeoParquet `airport` layer:
+
+```text
+data/catalog.json
+└── airport/catalog.json
+    ├── latest/collection.json                                    ← 1st
+    │   └── assets.parquet → airport.parquet
+    ├── year=2026/catalog.json                                    ← then descend
+    │   └── ...
+    └── commit_prefix=a/catalog.json                              ← then descend
+        └── commit=a30006782f863ae93a19e1f78adffa30c89f6e8f/collection.json
+            └── assets.parquet → airport.parquet
+```
+
+Each Catalog location is visited only once, so links that loop back to a
+parent are skipped with a warning rather than causing an endless loop.
+
+Recursive mode can make many HTTP requests on large Catalogs and will include
+historical as well as current Collections. Start from a lower-level Catalog
+(for example `data/airport/catalog.json`) when you only need one branch.
+
+### Choosing A Mode
+
+| Catalog shape | Example | Mode |
+| --- | --- | --- |
+| Root lists Collections directly | LINZ imagery `catalog.json` | Default |
+| Root lists layer Catalogs, each with direct Collections | LINZ GeoParquet `data/catalog.json` (current data only) | Default |
+| Root lists theme Catalogs, each with direct Collections | Digital Atlas `public_stac/catalog.json` | Default |
+| Collections sit more than one Catalog below the root | Any deeper tree | `--recursive-catalogs` |
+| You want every historical version as well as `latest` | LINZ GeoParquet `data/catalog.json` | `--recursive-catalogs` |
+
+## Collection Depth And Item Depth
+
+`--catalog-depth` controls which documents become output rows and therefore
+which `assets` are recorded.
+
+### `--catalog-depth collection` (default)
+
+One row per Collection. Use this when the data file hangs directly off the
+Collection, as in the LINZ GeoParquet Catalog:
+
+```json
+"assets": {
+  "parquet": {
+    "href": "./airport.parquet",
+    "roles": ["data"]
+  }
+}
+```
+
+Each row is built from the Collection:
+
+| Column | Source |
+| --- | --- |
+| `id`, `collection` | Collection `id` |
+| `geometry` | Polygon built from the first `extent.spatial.bbox` |
+| `bbox` | Same bbox as a struct (`xmin`, `ymin`, `xmax`, `ymax`) |
+| `assets` | Collection `assets`, with hrefs made absolute |
+| `links` | Collection `links`, with hrefs made absolute |
+| `title`, `description`, `license`, `providers` | Copied from the Collection |
+| `datetime` | Collection `updated`, else `created`, else temporal start |
+| `start_datetime`, `end_datetime` | Temporal interval, when both ends are set |
+
+### `--catalog-depth item`
+
+One row per Item. The tool follows every `rel=item` link in each discovered
+Collection. Use this when the data files hang off Items, as in the Digital
+Atlas Catalog:
+
+```json
+"assets": {
+  "atlas-region_admin1_simplified_parquet": {
+    "href": "https://digital-atlas.s3.amazonaws.com//boundaries/atlas-region_admin1_simplified.parquet",
+    "type": "application/vnd.apache.parquet",
+    "geoparquet_schema": "v1.0.0",
+    "file:size": 5670226
+  }
+}
+```
+
+or the LINZ imagery Catalog, where each Item is one COG tile:
+
+```json
+"assets": {
+  "visual": {
+    "href": "./BA31_2000_1625.tiff",
+    "type": "image/tiff; application=geotiff; profile=cloud-optimized",
+    "file:checksum": "1220...f93fde"
+  }
+}
+```
+
+Each row uses the Item's own `id`, `collection`, `geometry`, `bbox`, `links`
+and `assets`. Every key in the Item's `properties` (for example `datetime`,
+`proj:epsg`, `gsd`) becomes a top-level column.
+
+Notes:
+
+- Only `rel=item` links on Collections are followed. Item links placed directly
+  on a Catalog are not read.
+- Relative asset hrefs such as `./BA31_2000_1625.tiff` are resolved against the
+  Item's own URL. Absolute `https://` and `s3://` hrefs are kept as they are.
+- Large imagery Collections can have tens of thousands of Items, and each Item
+  is a separate HTTP request. Test item depth on a single Collection first.
+
+## Worked Examples
+
+### LINZ GeoParquet: Current Layers Only
+
+One row per layer, each pointing at its `latest` GeoParquet file:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\linz-collections.parquet `
+  --overwrite
+```
+
+### LINZ GeoParquet: All Versions
+
+Adds every historical `commit=...` and `year=...` Collection:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\all-collections.parquet `
+  --recursive-catalogs `
+  --overwrite
+```
+
+### LINZ GeoParquet: One Layer, All Versions
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/airport/catalog.json `
+  stac_examples\airport-versions.parquet `
+  --recursive-catalogs `
+  --overwrite
+```
+
+### LINZ Imagery: One Row Per Survey
+
+The root lists Collections directly, so default mode reads each survey's
+Collection:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  stac_examples\nz-imagery-collections.parquet `
+  --overwrite
+```
+
+### LINZ Imagery: One Row Per Tile
+
+Start from a single Collection and follow its Items. Each row's
+`assets.visual.href` is the absolute URL of a COG:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/auckland/auckland-central_2023_0.06m/rgb/2193/collection.json `
+  stac_examples\auckland-central-2023-tiles.parquet `
+  --catalog-depth item `
+  --overwrite
+```
+
+### Digital Atlas: GeoParquet Items
+
+The boundary Catalog lists Collections directly. Those Collections link to
+Items, and the Items hold the GeoParquet assets:
+
+```text
+boundary_catalog/catalog.json
+└── geoBoundaries_SSA/collection.json
+    └── rel=item → admin1_simplified/admin1_simplified.json
+        └── assets.atlas-region_admin1_simplified_parquet
+```
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://digital-atlas.s3.amazonaws.com/stac/public_stac/boundary_catalog/catalog.json `
+  stac_examples\digital-atlas-items.parquet `
+  --catalog-depth item `
+  --overwrite
+```
+
+To cover every Digital Atlas theme, start from the top-level Catalog
+`https://digital-atlas.s3.amazonaws.com/stac/public_stac/catalog.json`.
+Its children (such as `boundary_catalog/catalog.json`) are treated as layer
+Catalogs, and their direct Collections are read. Add `--recursive-catalogs`
+only if some Collections sit deeper than that.
+
+### Local Files
+
+Local paths work the same way as URLs. Relative hrefs are resolved against
+the local file and written as `file:///` URIs:
+
+```powershell
+uv run python -m src.run_create_stac `
+  C:\Data\stac\catalog.json `
+  C:\Data\stac\catalog-index.parquet `
+  --recursive-catalogs
+```
+
+## Output File
+
+Each run writes two files:
+
+| File | Contents |
+| --- | --- |
+| `<name>.parquet` | STAC GeoParquet, ZSTD-compressed |
+| `<name>.log` | Timestamped progress, warnings and errors for the run |
+
+The Parquet file carries two key-value metadata entries:
+
+| Key | Contents |
+| --- | --- |
+| `geo` | GeoParquet 1.1.0 metadata. `geometry` is the primary WKB column. |
+| `stac-geoparquet` | `version` (1.1.0) and a `collections` object holding the full JSON of every discovered Collection, keyed by Collection id. |
+
+The full Collection JSON is kept in metadata even when a Collection's row is
+skipped (see below), so no Collection information is lost.
+
+The file is written to a temporary name first and moved into place only when
+complete, so an interrupted run never leaves a half-written output.
+
+## Querying The Output
+
+The output is plain GeoParquet, so DuckDB, GeoPandas, QGIS and ArcGIS Pro can
+all read it. Some DuckDB examples:
+
+List Collections and their data file:
+
+```sql
+INSTALL spatial; LOAD spatial;
+
+SELECT id, title, assets.parquet.href AS data_href
+FROM 'stac_examples/linz-collections.parquet'
+ORDER BY id;
+```
+
+Find imagery tiles that intersect an area:
+
+```sql
+SELECT id, assets.visual.href AS cog_href
+FROM 'stac_examples/auckland-central-2023-tiles.parquet'
+WHERE ST_Intersects(
+    geometry,
+    ST_MakeEnvelope(174.75, -36.86, 174.78, -36.84)
+);
+```
+
+Read the embedded Collection JSON:
+
+```sql
+SELECT decode(key) AS key, decode(value) AS value
+FROM parquet_kv_metadata('stac_examples/linz-collections.parquet')
+WHERE decode(key) = 'stac-geoparquet';
+```
+
+Asset column names depend on the source: `assets.parquet` for LINZ GeoParquet,
+`assets.visual` for LINZ imagery, and the asset key used by each Digital Atlas
+Item. Run `DESCRIBE SELECT * FROM '<file>.parquet'` to see them.
+
+## Errors, Warnings And Skipped Rows
+
+The tool separates problems it can safely work around from ones that mean the
+source is wrong.
+
+**Logged as a warning, run continues:**
+
+| Situation | Behaviour |
+| --- | --- |
+| A Catalog, Collection or Item URL returns an HTTP error | That document is skipped. |
+| A Catalog has already been visited | It is not visited again. |
+| A Collection or Item bbox is outside CRS84 bounds (longitude -180..180, latitude -90..90) | No row is written for it. Collection JSON stays in the `stac-geoparquet` metadata. |
+
+**Stops the run with an error:**
+
+| Situation | Typical cause |
+| --- | --- |
+| `source` is not a Collection or Catalog | Pointing at an Item, or at a non-STAC JSON. |
+| Invalid JSON, or JSON that is not an object | Corrupt or non-STAC file. |
+| Two Collections share the same `id` | The same Collection reachable by two paths. Narrow the starting Catalog. |
+| A Collection has no `extent.spatial.bbox` | Incomplete Collection. |
+| An Item property has the same name as a top-level field (`id`, `geometry`, `assets`, and so on) | Non-standard Item. |
+| A `collection.json` href loads as a non-Collection, or a child Catalog href loads as a non-Catalog | Mislabelled link. |
+| No Collections found below the Catalog | Wrong starting point, or every child was inaccessible. Try `--recursive-catalogs`. |
+| Output exists and `--overwrite` was not given | Add `--overwrite` or choose a new path. |
+| Output is open in another application | Close it (for example in QGIS or ArcGIS Pro) and rerun. |
+
+Check the `.log` file beside the output for the full list of what was read,
+skipped and written.
+
+## Using The Python API
+
+Call the converter directly from Python:
+
+```python
+from src.create_parquet_stac import create_stac_geoparquet
+
+output = create_stac_geoparquet(
+    "https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json",
+    "stac_examples/linz-collections.parquet",
+    overwrite=True,
+    catalog_depth="collection",   # or "item"
+    recursive_catalogs=False,
+)
+print(output)
+```
+
+The function returns the output `Path` and raises `ValueError` for invalid
+STAC, `FileExistsError` when the output exists without `overwrite`, and
+`PermissionError` when the output is locked.
+
+## References
+
+STAC 1.1.0 JSON schemas:
+
+- Catalog: https://schemas.stacspec.org/v1.1.0/catalog-spec/json-schema/catalog.json
+- Collection: https://schemas.stacspec.org/v1.1.0/collection-spec/json-schema/collection.json
+- Item: https://schemas.stacspec.org/v1.1.0/item-spec/json-schema/item.json
+
+Example Catalogs used in this guide:
+
+- LINZ GeoParquet: https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json
+- LINZ imagery: https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json
+- Digital Atlas: https://digital-atlas.s3.amazonaws.com/stac/public_stac/catalog.json
+
+Related documentation:
+
+- [README.md](README.md#create-stac-geoparquet): STAC GeoParquet summary
+- [USER_GUIDE.md](USER_GUIDE.md): GeoParquet layer extractor
+- [CATALOG_OPTIONS.md](CATALOG_OPTIONS.md): DuckDB catalog options

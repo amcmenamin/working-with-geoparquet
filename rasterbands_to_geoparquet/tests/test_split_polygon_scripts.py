@@ -1,0 +1,255 @@
+from pathlib import Path
+
+import pytest
+import geopandas as gpd
+from shapely.geometry import Polygon, box
+
+from src.merge_polygons import (
+    GeoPackagePolygonMerger,
+    merge_folder_geopackages,
+    merge_polygons,
+)
+from src.smooth_polygons import GeoPackagePolygonSmoother, smooth_polygons
+
+
+def test_merge_polygons_dissolves_classes_without_smoothing() -> None:
+    polygons = gpd.GeoDataFrame(
+        {
+            "class": ["forest", "forest"],
+            "geometry": [box(0, 0, 1, 1), box(1, 0, 2, 1)],
+        },
+        crs="EPSG:2193",
+    )
+
+    result = merge_polygons(polygons, "class")
+
+    assert len(result) == 1
+    assert result.geometry.iloc[0].area == 2.0
+
+
+def test_merge_polygons_keeps_disconnected_same_class_polygons_separate() -> None:
+    polygons = gpd.GeoDataFrame(
+        {
+            "class": ["forest", "forest", "forest", "wetland"],
+            "geometry": [
+                box(0, 0, 1, 1),
+                box(1, 1, 2, 2),
+                box(3, 0, 4, 1),
+                box(4, 0, 5, 1),
+            ],
+        },
+        crs="EPSG:2193",
+    )
+
+    result = merge_polygons(polygons, "class")
+
+    assert result["class"].tolist() == ["forest", "forest", "forest", "wetland"]
+    assert result.geometry.area.tolist() == [1.0, 1.0, 1.0, 1.0]
+
+
+def test_smooth_polygons_simplifies_coverage_before_smoothing() -> None:
+    projected = gpd.GeoDataFrame(
+        {
+            "geometry": [
+                Polygon(
+                    [
+                        (1_600_000, 5_500_000),
+                        (1_600_001, 5_500_000),
+                        (1_600_002, 5_500_000),
+                        (1_600_002, 5_500_002),
+                        (1_600_000, 5_500_002),
+                        (1_600_000, 5_500_000),
+                    ]
+                )
+            ]
+        },
+        crs="EPSG:2193",
+    )
+    polygons = projected.to_crs("EPSG:4167")
+
+    result = smooth_polygons(polygons, tolerance=0.1, iterations=None)
+
+    assert result.crs.to_epsg() == 4167
+    assert len(result.geometry.iloc[0].exterior.coords) == 5
+
+
+def test_split_scripts_process_all_layers_separately(tmp_path: Path) -> None:
+    input_path = tmp_path / "input.gpkg"
+    merged_path = tmp_path / "merged.gpkg"
+    smoothed_path = tmp_path / "smoothed.gpkg"
+    polygons = gpd.GeoDataFrame(
+        {
+            "class": ["forest", "forest"],
+            "label": ["first", "second"],
+            "geometry": [box(0, 0, 2, 2), box(3, 0, 5, 2)],
+        },
+        crs="EPSG:2193",
+    )
+    polygons.to_file(input_path, layer="forest", driver="GPKG")
+    polygons.to_file(input_path, layer="wetland", driver="GPKG", mode="a")
+
+    merge_result = GeoPackagePolygonMerger(
+        input_path=input_path,
+        output_path=merged_path,
+        class_field="class",
+    ).merge()
+    smooth_result = GeoPackagePolygonSmoother(
+        input_path=merged_path,
+        output_path=smoothed_path,
+        iterations=1,
+    ).smooth()
+
+    assert [layer.output_layer for layer in merge_result.layers] == [
+        "forest",
+        "wetland",
+    ]
+    assert [layer.output_layer for layer in smooth_result.layers] == [
+        "forest",
+        "wetland",
+    ]
+    assert gpd.list_layers(smoothed_path)["name"].tolist() == [
+        "forest",
+        "wetland",
+    ]
+    assert len(smooth_polygons(polygons, iterations=1)) == len(polygons)
+
+
+def test_folder_merge_combines_matching_layers_and_skips_missing_layers(
+    tmp_path: Path,
+) -> None:
+    first_path = tmp_path / "first.gpkg"
+    second_path = tmp_path / "second.gpkg"
+    skipped_path = tmp_path / "skipped.gpkg"
+    output_path = tmp_path / "merged_forest.gpkg"
+    first = gpd.GeoDataFrame(
+        {"class": ["forest"], "geometry": [box(0, 0, 1, 1)]},
+        crs="EPSG:32758",
+    )
+    second = gpd.GeoDataFrame(
+        {"class": ["forest"], "geometry": [box(2, 0, 3, 1)]},
+        crs="EPSG:32759",
+    )
+    first.to_file(first_path, layer="forest", driver="GPKG")
+    second.to_file(second_path, layer="forest", driver="GPKG")
+    first.to_file(skipped_path, layer="other", driver="GPKG")
+
+    result = merge_folder_geopackages(
+        tmp_path,
+        output_path,
+        "forest",
+        "class",
+        target_crs="EPSG:4167",
+    )
+
+    assert result.layers[0].input_feature_count == 2
+    assert result.layers[0].output_feature_count == 2
+    output = gpd.read_file(output_path, layer="forest")
+    assert len(output) == 2
+    assert output.crs.to_epsg() == 4167
+
+
+def test_merge_folder_reprojects_utm_zones_and_names_geometry_column(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    from pyproj import Transformer
+
+    for epsg in (32759, 32760):
+        x, y = Transformer.from_crs(4326, epsg, always_xy=True).transform(
+            174.0, -41.3
+        )
+        gpd.GeoDataFrame(
+            {"class": [1, 1]},
+            geometry=[box(x, y, x + 30, y + 30), box(x + 30, y, x + 60, y + 30)],
+            crs=epsg,
+        ).to_file(tmp_path / f"zone_{epsg}.gpkg", layer="poly")
+    output = tmp_path / "out" / "merged.gpkg"
+
+    merge_folder_geopackages(tmp_path, output, "poly", "class")
+
+    with sqlite3.connect(output) as connection:
+        column = connection.execute(
+            "select column_name, srs_id from gpkg_geometry_columns"
+        ).fetchone()
+    assert column == ("geometry", 4167)
+    result = gpd.read_file(output, layer="poly")
+    minx, miny, maxx, maxy = result.total_bounds
+    assert 173.99 < minx < maxx < 174.01
+    assert -41.31 < miny < maxy < -41.29
+    assert (result.geom_type == "Polygon").all()
+
+
+def test_merge_polygons_repairs_invalid_and_drops_empty_geometries() -> None:
+    bowtie = Polygon([(0, 0), (2, 2), (2, 0), (0, 2), (0, 0)])
+    polygons = gpd.GeoDataFrame(
+        {"class": [1, 1], "geometry": [bowtie, Polygon()]},
+        crs="EPSG:2193",
+    )
+
+    result = merge_polygons(polygons, "class")
+
+    assert result.geometry.is_valid.all()
+    assert (result.geom_type == "Polygon").all()
+    assert result.geometry.area.sum() == 2.0
+
+
+def _staircase_coverage(epsg: int) -> gpd.GeoDataFrame:
+    """Two classes split by a 10 m pixel staircase in a metric CRS."""
+    steps = [(i * 10.0, i * 10.0) for i in range(20)]
+    boundary = [(0.0, 0.0)]
+    for x, y in steps[1:]:
+        boundary += [(x, boundary[-1][1]), (x, y)]
+    upper = Polygon(boundary + [(190.0, 190.0), (0.0, 190.0)])
+    lower = box(0.0, 0.0, 190.0, 190.0).difference(upper)
+    return gpd.GeoDataFrame(
+        {"class": [1, 2]}, geometry=[lower, upper], crs=epsg
+    )
+
+
+def test_simplify_polygons_metric_reduces_vertices_without_gaps() -> None:
+    import shapely
+
+    from src.smooth_polygons import simplify_polygons_metric
+
+    polygons = _staircase_coverage(32760)
+
+    result = simplify_polygons_metric(polygons, 10.0)
+
+    before = shapely.get_num_coordinates(polygons.geometry.values).sum()
+    after = shapely.get_num_coordinates(result.geometry.values).sum()
+    assert after < before / 2
+    assert result.crs == polygons.crs
+    assert shapely.coverage_is_valid(result.geometry.values)
+    assert abs(result.area.sum() - polygons.area.sum()) < 1e-6
+
+
+def test_simplify_polygons_metric_round_trips_geographic_input() -> None:
+    from src.smooth_polygons import simplify_polygons_metric
+
+    polygons = _staircase_coverage(2193).translate(1_750_000, 5_430_000)
+    geographic = gpd.GeoDataFrame(
+        {"class": [1, 2]}, geometry=polygons, crs=2193
+    ).to_crs(4167)
+
+    result = simplify_polygons_metric(geographic, 10.0)
+
+    assert result.crs == geographic.crs
+    assert result.to_crs(2193).area.sum() == pytest.approx(
+        geographic.to_crs(2193).area.sum()
+    )
+
+
+def test_merge_folder_rejects_geographic_processing_crs(tmp_path: Path) -> None:
+    gpd.GeoDataFrame(
+        {"class": [1]}, geometry=[box(0, 0, 1, 1)], crs=2193
+    ).to_file(tmp_path / "a.gpkg", layer="poly")
+
+    with pytest.raises(ValueError, match="projected in metres"):
+        merge_folder_geopackages(
+            tmp_path,
+            tmp_path / "out.gpkg",
+            "poly",
+            "class",
+            processing_crs="EPSG:4167",
+        )

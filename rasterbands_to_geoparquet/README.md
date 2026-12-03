@@ -181,63 +181,99 @@ uv run raster-polygonize ^
 
 ## Merge polygons into classes
 
-`merge-and-smooth-polygons` processes every layer in the input GeoPackage by
-default. In each layer, it dissolves polygons with the same class field and
-simplifies the resulting coverage. Output layer names match the input names:
+`merge-polygons` processes every layer in the input GeoPackage by default. In
+each layer, it dissolves edge-connected polygons with the same class field.
+Disconnected polygons and polygons that touch only at a point remain separate
+features. Output layer names match the input names:
 
 ```cmd
-uv run merge-and-smooth-polygons ^
+uv run merge-polygons ^
   --input-path C:\data\polygons.gpkg ^
   --class-field typology ^
   --output-path C:\data\merged.gpkg
 ```
 
-Use `--tolerance` to control coverage simplification. Existing GeoPackages are
-reused; `--overwrite` is required only to replace a matching output layer.
+Existing GeoPackages are reused; `--overwrite` is required only to replace a
+matching output layer.
 Unrelated layers in an existing output GeoPackage are preserved. All changes
 are written to a temporary GeoPackage first, so the output is replaced only
 after every selected layer succeeds. Use `--input-layer` and `--output-layer`
 when only one layer should be processed.
-A `<output-stem>_merge_and_smooth_polygons.log` file is written alongside the
-output GeoPackage.
+A `<output-stem>_merge_polygons.log` file is written alongside the output
+GeoPackage.
 
-Add `--smooth` to apply Chaikin corner-cutting after coverage simplification.
-One iteration is used by default; change it with `--smoothing-iterations`.
-Each iteration increases the vertex count, and smoothing classes independently
-can introduce small gaps or overlaps between adjacent classes.
+To combine the same layer from multiple GeoPackages in one folder, pass the
+folder as `--input-path` and provide `--input-layer`. GeoPackages without that
+layer are skipped. The default output is `merged_<input-layer>.gpkg` in the
+same folder:
 
 ```cmd
-uv run merge-and-smooth-polygons ^
-  --input-path C:\data\polygons.gpkg ^
-  --class-field typology ^
-  --output-path C:\data\merged.gpkg ^
-  --tolerance 10 ^
-  --smooth ^
-  --smoothing-iterations 2
+uv run merge-polygons ^
+  --input-path C:\data\polygon_tiles ^
+  --input-layer forest ^
+  --class-field typology
 ```
 
-Use `--smooth-only` to skip both the class dissolve and coverage
-simplification. This mode does not require `--class-field`; it preserves every
-feature and attribute and applies Chaikin smoothing directly to each polygon:
+Use `--output-path` to choose another output filename. The output GeoPackage
+is excluded from folder discovery. Each matching layer is transformed to the
+metric `--processing-crs` (default `EPSG:2193`) as it is read, so GeoPackages
+in different UTM zones can be combined. Merging and simplification happen in
+metres, and only the final result is transformed to `--target-crs` (default
+`EPSG:4167`).
+
+Pixel-edge polygons carry a vertex at every staircase corner. Pass
+`--simplify-tolerance` (metres) to coverage-simplify the merged polygons;
+shared class boundaries move together, so no gaps or overlaps are introduced.
+Start with the raster pixel size: tolerances below it have no effect. For 10 m
+pixels, 10 m removed about 60% of vertices and 20 m about 85% in testing.
+File input already in a metric CRS (such as UTM) is simplified in its own CRS.
+The log records feature and vertex counts before and after simplification.
 
 ```cmd
-uv run merge-and-smooth-polygons ^
+uv run merge-polygons ^
+  --input-path C:\data\polygon_tiles ^
+  --input-layer forest ^
+  --class-field typology ^
+  --simplify-tolerance 10
+```
+
+Use `smooth-polygons` separately to simplify coverage and apply Chaikin
+corner-cutting after the merge. Each layer is temporarily transformed to
+`EPSG:2193`, so `--tolerance` is measured in metres, then transformed back to
+its original CRS before it is saved. Use `--processing-crs` to select another
+temporary CRS. One smoothing iteration is used by default; change it with
+`--smoothing-iterations`. Each iteration increases the vertex count, and
+smoothing classes independently can introduce small gaps or overlaps between
+adjacent classes.
+
+```cmd
+uv run merge-polygons ^
+  --input-path C:\data\polygons.gpkg ^
+  --class-field typology ^
+  --output-path C:\data\merged.gpkg
+```
+
+Then smooth the merged output:
+
+```cmd
+uv run smooth-polygons ^
   --input-path C:\data\merged.gpkg ^
   --output-path C:\data\smoothed.gpkg ^
-  --smooth-only ^
+  --tolerance 10 ^
   --smoothing-iterations 2
 ```
 
 Forest typology example, run from the `src` folder:
 
 ```cmd
-uv run python merge_and_smooth_polygons.py --input-path C:\Data\forests\forest-typology-2025\bands\raster_59H_2025.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg --tolerance 20 --smooth --smoothing-iterations 2
+uv run python merge_polygons.py --input-path C:\Data\forests\forest-typology-2025\bands\raster_59H_2025.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg
+uv run python smooth_polygons.py --input-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg --output-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025_smoothed.gpkg --tolerance 20 --smoothing-iterations 2
 ```
 
 The 2024 example without optional Chaikin smoothing is:
 
 ```cmd
-uv run python src\merge_and_smooth_polygons.py --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg --tolerance 10
+uv run python src\merge_polygons.py --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg
 ```
 
 ## Reproject a GeoPackage

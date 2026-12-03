@@ -1,8 +1,14 @@
 from src.raster_polygonize import PolygonizeResult, RasterPolygonizer
-from src.merge_and_smooth_polygons import (
+from src.merge_polygons import (
     GeoPackageMergeResult,
     GeoPackagePolygonMerger,
     LayerMergeResult,
+    merge_polygons,
+)
+from src.smooth_polygons import (
+    GeoPackagePolygonSmoother,
+    smooth_geometry,
+    smooth_polygons,
 )
 from src.raster_to_bands import BandSplitResult, RasterToBands
 from src.raster_to_parquet import (
@@ -24,6 +30,10 @@ __all__ = [
     "GeoPackageMergeResult",
     "GeoPackagePolygonMerger",
     "LayerMergeResult",
+    "merge_polygons",
+    "GeoPackagePolygonSmoother",
+    "smooth_geometry",
+    "smooth_polygons",
     "RasterToParquet",
     "RasterToBands",
     "PolygonizeResult",

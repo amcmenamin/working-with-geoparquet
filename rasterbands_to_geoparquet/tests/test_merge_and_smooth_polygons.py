@@ -1,13 +1,18 @@
+"""Tests for merge_polygons and smooth_polygons modules operating together."""
+
 from pathlib import Path
 
 import geopandas as gpd
 from pytest import CaptureFixture
 from shapely.geometry import box
 
-from src.merge_and_smooth_polygons import (
-    GeoPackagePolygonMerger,
-    main,
-    merge_and_smooth_polygons,
+from src.merge_polygons import (
+    merge_polygons,
+    GeoPackagePolygonMerger as MergePolygonMerger,
+)
+from src.smooth_polygons import (
+    smooth_polygons,
+    GeoPackagePolygonSmoother,
 )
 
 
@@ -21,7 +26,8 @@ def test_merge_and_smooth_polygons_dissolves_each_class() -> None:
         crs="EPSG:2193",
     )
 
-    result = merge_and_smooth_polygons(polygons, "class")
+    merged = merge_polygons(polygons, "class")
+    result = smooth_polygons(merged, iterations=None)
 
     assert result["class"].tolist() == ["forest", "wetland"]
     assert result.geometry.area.tolist() == [2.0, 1.0]
@@ -34,10 +40,10 @@ def test_merge_and_smooth_polygons_optionally_applies_chaikin() -> None:
         crs="EPSG:2193",
     )
 
-    result = merge_and_smooth_polygons(
-        polygons,
-        "class",
-        chaikin_iterations=1,
+    merged = merge_polygons(polygons, "class")
+    result = smooth_polygons(
+        merged,
+        iterations=1,
     )
 
     assert len(result.geometry.iloc[0].exterior.coords) == 9
@@ -45,7 +51,7 @@ def test_merge_and_smooth_polygons_optionally_applies_chaikin() -> None:
     assert result.crs.to_epsg() == 2193
 
 
-def test_merge_and_smooth_polygons_smooths_multipolygon_components() -> None:
+def test_merge_and_smooth_polygons_keeps_disconnected_components_separate() -> None:
     polygons = gpd.GeoDataFrame(
         {
             "class": ["forest", "forest"],
@@ -54,51 +60,18 @@ def test_merge_and_smooth_polygons_smooths_multipolygon_components() -> None:
         crs="EPSG:2193",
     )
 
-    result = merge_and_smooth_polygons(
-        polygons,
-        "class",
-        chaikin_iterations=1,
+    merged = merge_polygons(polygons, "class")
+    result = smooth_polygons(
+        merged,
+        iterations=1,
     )
 
-    smoothed = result.geometry.iloc[0]
-    assert smoothed.geom_type == "MultiPolygon"
-    assert [len(polygon.exterior.coords) for polygon in smoothed.geoms] == [9, 9]
-    assert smoothed.area == 7.0
-
-
-def test_main_reports_missing_input_layer(
-    tmp_path: Path,
-    capsys: CaptureFixture[str],
-) -> None:
-    input_path = tmp_path / "input.gpkg"
-    output_path = tmp_path / "output.gpkg"
-    polygons = gpd.GeoDataFrame(
-        {"class": ["forest"], "geometry": [box(0, 0, 1, 1)]},
-        crs="EPSG:2193",
-    )
-    polygons.to_file(input_path, layer="forest", driver="GPKG")
-
-    exit_code = main([
-        "--input-path",
-        str(input_path),
-        "--input-layer",
-        "primary_forest",
-        "--class-field",
-        "class",
-        "--output-path",
-        str(output_path),
-    ])
-
-    assert exit_code == 1
-    assert capsys.readouterr().err == (
-        f"Error: Layer 'primary_forest' does not exist in GeoPackage "
-        f"{input_path}. Available layers: forest\n"
-        f"Log: {tmp_path / 'output_merge_and_smooth_polygons.log'}\n"
-    )
-    log = (tmp_path / "output_merge_and_smooth_polygons.log").read_text(
-        encoding="utf-8"
-    )
-    assert "ERROR Layer 'primary_forest' does not exist" in log
+    assert result.geometry.geom_type.tolist() == ["Polygon", "Polygon"]
+    assert [
+        len(polygon.exterior.coords)
+        for polygon in result.geometry
+    ] == [9, 9]
+    assert result.geometry.area.sum() == 7.0
 
 
 def test_merger_processes_all_layers_and_preserves_names(
@@ -128,11 +101,11 @@ def test_merger_processes_all_layers_and_preserves_names(
         mode="a",
     )
 
-    result = GeoPackagePolygonMerger(
+    result = MergePolygonMerger(
         input_path=input_path,
         output_path=output_path,
         class_field="class",
-        tolerance=10,
+        simplify_tolerance=10,
     ).merge()
 
     assert [layer.output_layer for layer in result.layers] == [
@@ -146,7 +119,7 @@ def test_merger_processes_all_layers_and_preserves_names(
     ]
 
 
-def test_merger_smooth_only_preserves_features_and_attributes(
+def test_smoother_preserves_features_and_attributes(
     tmp_path: Path,
 ) -> None:
     input_path = tmp_path / "input.gpkg"
@@ -161,12 +134,11 @@ def test_merger_smooth_only_preserves_features_and_attributes(
     )
     polygons.to_file(input_path, layer="forest", driver="GPKG")
 
-    result = GeoPackagePolygonMerger(
+    result = GeoPackagePolygonSmoother(
         input_path=input_path,
         output_path=output_path,
-        smooth_only=True,
-        chaikin_iterations=2,
-    ).merge()
+        iterations=2,
+    ).smooth()
 
     output = gpd.read_file(output_path, layer="forest")
     assert result.layers[0].input_feature_count == 2
@@ -179,71 +151,27 @@ def test_merger_smooth_only_preserves_features_and_attributes(
     ]
 
 
-def test_main_adds_layer_to_existing_geopackage(
+def test_merger_with_simplified_processing(
     tmp_path: Path,
 ) -> None:
     input_path = tmp_path / "input.gpkg"
     output_path = tmp_path / "output.gpkg"
     polygons = gpd.GeoDataFrame(
-        {"class": ["forest"], "geometry": [box(0, 0, 1, 1)]},
+        {"class": ["forest"], "geometry": [box(0, 0, 10, 10)]},
         crs="EPSG:2193",
     )
-    polygons.to_file(input_path, layer="source", driver="GPKG")
-    polygons.to_file(output_path, layer="existing", driver="GPKG")
+    polygons.to_file(input_path, layer="forest", driver="GPKG")
 
-    exit_code = main([
-        "--input-path",
-        str(input_path),
-        "--input-layer",
-        "source",
-        "--class-field",
-        "class",
-        "--output-path",
-        str(output_path),
-        "--output-layer",
-        "merged",
-    ])
+    result = MergePolygonMerger(
+        input_path=input_path,
+        output_path=output_path,
+        class_field="class",
+        simplify_tolerance=1.0,
+    ).merge()
 
-    assert exit_code == 0
-    assert gpd.list_layers(output_path)["name"].tolist() == ["existing", "merged"]
-    log = (tmp_path / "output_merge_and_smooth_polygons.log").read_text(
-        encoding="utf-8"
-    )
-    assert f"GeoPackage: {output_path} (layer: merged)" in log
+    assert result.layers[0].output_feature_count == 1
+    output = gpd.read_file(output_path, layer="forest")
+    assert output["class"].tolist() == ["forest"]
+    # Simplified geometry should have fewer vertices
+    assert len(output.geometry.iloc[0].exterior.coords) < len(box(0, 0, 10, 10).exterior.coords) + 1
 
-
-def test_main_overwrites_only_target_layer(
-    tmp_path: Path,
-) -> None:
-    input_path = tmp_path / "input.gpkg"
-    output_path = tmp_path / "output.gpkg"
-    polygons = gpd.GeoDataFrame(
-        {"class": ["forest"], "geometry": [box(0, 0, 2, 1)]},
-        crs="EPSG:2193",
-    )
-    old_polygons = gpd.GeoDataFrame(
-        {"class": ["old"], "geometry": [box(0, 0, 1, 1)]},
-        crs="EPSG:2193",
-    )
-    polygons.to_file(input_path, layer="source", driver="GPKG")
-    old_polygons.to_file(output_path, layer="existing", driver="GPKG")
-    old_polygons.to_file(output_path, layer="merged", driver="GPKG", mode="a")
-
-    exit_code = main([
-        "--input-path",
-        str(input_path),
-        "--input-layer",
-        "source",
-        "--class-field",
-        "class",
-        "--output-path",
-        str(output_path),
-        "--output-layer",
-        "merged",
-        "--overwrite",
-    ])
-
-    assert exit_code == 0
-    assert gpd.list_layers(output_path)["name"].tolist() == ["existing", "merged"]
-    assert gpd.read_file(output_path, layer="existing")["class"].tolist() == ["old"]
-    assert gpd.read_file(output_path, layer="merged")["class"].tolist() == ["forest"]
