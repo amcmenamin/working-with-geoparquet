@@ -2,9 +2,10 @@
 
 The converter accepts a local path or HTTP(S) URL for a STAC Collection or
 root Catalog. Collection-depth output contains one row per valid Collection,
-using its CRS84 spatial extent as the row geometry. Item-depth output follows
-direct ``rel=item`` links from each Collection and flattens Item properties
-into top-level columns.
+using its CRS84 spatial extent as the row geometry and flattening namespaced
+Collection attributes into top-level columns. Item-depth output follows direct
+``rel=item`` links from each Collection and flattens Item properties into
+top-level columns.
 
 Catalog traversal reads direct Collections by default. Recursive traversal is
 available for catalogs that expose both Collection and child Catalog links.
@@ -19,6 +20,8 @@ import argparse
 import copy
 import json
 import logging
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit
@@ -112,11 +115,27 @@ def _absolute_href(base: str | Path, href: str) -> str:
 	return resolved
 
 
+def _href_terms(
+	value: str | Sequence[str] | None,
+	name: str,
+) -> tuple[str, ...]:
+	"""Normalize one or more href filter terms."""
+	if value is None:
+		return ()
+	terms = (value,) if isinstance(value, str) else tuple(value)
+	if any(not isinstance(term, str) or not term for term in terms):
+		raise ValueError(f"{name} must contain non-empty strings")
+	return terms
+
+
 def _child_locations(
 	document: dict[str, Any],
 	location: str | Path,
+	*,
+	href_matches: tuple[str, ...] = (),
+	href_excludes: tuple[str, ...] = (),
 ) -> tuple[str | Path, ...]:
-	"""Return unique locations from a document's direct ``child`` links."""
+	"""Return unique locations from matching direct ``child`` links."""
 	links = document.get("links")
 	if not isinstance(links, list):
 		raise ValueError(f"STAC document links must be an array: {location}")
@@ -127,6 +146,42 @@ def _child_locations(
 		href = link.get("href")
 		if not isinstance(href, str) or not href:
 			raise ValueError(f"STAC child link must have an href: {location}")
+		folded_href = href.casefold()
+		missing_matches = tuple(
+			term
+			for term in href_matches
+			if term.casefold() not in folded_href
+		)
+		if missing_matches:
+			if len(href_matches) == 1:
+				logger.info(
+					"Skipping child href that does not match '%s': %s",
+					href_matches[0],
+					href,
+				)
+			else:
+				logger.info(
+					"Skipping child href that does not contain all required "
+					"terms %s: %s",
+					href_matches,
+					href,
+				)
+			continue
+		excluded_by = next(
+			(
+				term
+				for term in href_excludes
+				if term.casefold() in folded_href
+			),
+			None,
+		)
+		if excluded_by is not None:
+			logger.info(
+				"Skipping child href matching excluded term '%s': %s",
+				excluded_by,
+				href,
+			)
+			continue
 		children.append(_resolve_location(location, href))
 	return tuple(dict.fromkeys(children))
 
@@ -192,16 +247,109 @@ def _add_collection(
 	connection: duckdb.DuckDBPyConnection,
 ) -> None:
 	"""Load one Collection, normalize its assets, and add it to the result."""
+	collection_id, collection = _read_collection(location, connection)
+	_store_collection(
+		collections,
+		collection_locations,
+		location,
+		collection_id,
+		collection,
+	)
+
+
+def _read_collection(
+	location: str | Path,
+	connection: duckdb.DuckDBPyConnection,
+) -> tuple[str, dict[str, Any]]:
+	"""Load and normalize one Collection without mutating shared results."""
 	collection = _load_document(location, connection)
 	collection_id = _validate_collection(collection, location)
+	return (
+		collection_id,
+		_make_asset_hrefs_absolute(collection, location),
+	)
+
+
+def _store_collection(
+	collections: dict[str, dict[str, Any]],
+	collection_locations: dict[str, str | Path],
+	location: str | Path,
+	collection_id: str,
+	collection: dict[str, Any],
+) -> None:
+	"""Store one loaded Collection after checking its identifier."""
 	if collection_id in collections:
 		raise ValueError(f"Duplicate STAC Collection id: {collection_id}")
-	collections[collection_id] = _make_asset_hrefs_absolute(
-		collection,
-		location,
-	)
+	collections[collection_id] = collection
 	collection_locations[collection_id] = location
 	logger.info("Added Collection %s from %s", collection_id, location)
+
+
+def _load_document_independently(location: str | Path) -> dict[str, Any]:
+	"""Load a document with a connection owned by the current worker."""
+	with duckdb.connect() as connection:
+		if _is_http_url(str(location)):
+			connection.execute("LOAD httpfs")
+		return _load_document(location, connection)
+
+
+def _read_collection_independently(
+	location: str | Path,
+) -> tuple[str, dict[str, Any]]:
+	"""Load a Collection using a worker-owned DuckDB connection."""
+	with duckdb.connect() as connection:
+		if _is_http_url(str(location)):
+			connection.execute("LOAD httpfs")
+		return _read_collection(location, connection)
+
+
+def _add_collections(
+	collections: dict[str, dict[str, Any]],
+	collection_locations: dict[str, str | Path],
+	locations: tuple[str | Path, ...],
+	connection: duckdb.DuckDBPyConnection,
+	workers: int,
+) -> None:
+	"""Load Collections serially or concurrently and merge in link order."""
+	if workers == 1 or len(locations) < 2:
+		for location in locations:
+			try:
+				_add_collection(
+					collections,
+					collection_locations,
+					location,
+					connection,
+				)
+			except duckdb.HTTPException as error:
+				logger.warning(
+					"Skipping inaccessible STAC Collection %s: %s",
+					location,
+					error,
+				)
+		return
+
+	with ThreadPoolExecutor(max_workers=workers) as executor:
+		futures = [
+			executor.submit(_read_collection_independently, location)
+			for location in locations
+		]
+		for location, future in zip(locations, futures, strict=True):
+			try:
+				collection_id, collection = future.result()
+			except duckdb.HTTPException as error:
+				logger.warning(
+					"Skipping inaccessible STAC Collection %s: %s",
+					location,
+					error,
+				)
+				continue
+			_store_collection(
+				collections,
+				collection_locations,
+				location,
+				collection_id,
+				collection,
+			)
 
 
 def _collections_from_catalog(
@@ -210,12 +358,16 @@ def _collections_from_catalog(
 	connection: duckdb.DuckDBPyConnection,
 	*,
 	recursive: bool = False,
+	workers: int = 1,
+	href_matches: tuple[str, ...] = (),
+	href_excludes: tuple[str, ...] = (),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str | Path]]:
 	"""Discover direct Collections below a root Catalog.
 
 	Only direct Collection children or Collections directly below each root
 	child layer Catalog are visited by default. Recursive mode follows all
 	child Catalog links, processing direct Collections before nested Catalogs.
+	Href filters apply only to the root Catalog's child hrefs.
 	Inaccessible remote children are logged and skipped; accessible malformed
 	documents raise an error.
 	"""
@@ -231,12 +383,20 @@ def _collections_from_catalog(
 			collections,
 			collection_locations,
 			{str(location)},
+			workers,
+			href_matches,
+			href_excludes,
 		)
 		if not collections:
 			raise ValueError(f"No STAC Collections found below: {location}")
 		return collections, collection_locations
 
-	root_children = _child_locations(catalog, location)
+	root_children = _child_locations(
+		catalog,
+		location,
+		href_matches=href_matches,
+		href_excludes=href_excludes,
+	)
 	direct_collections = tuple(
 		child for child in root_children if _is_collection_location(child)
 	)
@@ -252,21 +412,16 @@ def _collections_from_catalog(
 				len(direct_collections),
 				collection_location,
 			)
-			try:
-				_add_collection(
-					collections,
-					collection_locations,
-					collection_location,
-					connection,
-				)
-			except duckdb.HTTPException as error:
-				logger.warning(
-					"Skipping inaccessible STAC Collection %s: %s",
-					collection_location,
-					error,
-				)
+		_add_collections(
+			collections,
+			collection_locations,
+			direct_collections,
+			connection,
+			workers,
+		)
 	else:
 		logger.info("Found %d layer Catalog(s)", len(root_children))
+		found_collection_locations: list[str | Path] = []
 		for index, layer_location in enumerate(root_children, start=1):
 			logger.info(
 				"Layer Catalog %d/%d: %s",
@@ -288,26 +443,21 @@ def _collections_from_catalog(
 					f"Top-level Catalog child is not a Catalog: "
 					f"{layer_location}"
 				)
-			found_collection_locations = tuple(
+			layer_collection_locations = tuple(
 				child
 				for child in _child_locations(layer_catalog, layer_location)
 				if _is_collection_location(child)
 			)
-			for collection_location in found_collection_locations:
+			for collection_location in layer_collection_locations:
 				logger.info("Collection: %s", collection_location)
-				try:
-					_add_collection(
-						collections,
-						collection_locations,
-						collection_location,
-						connection,
-					)
-				except duckdb.HTTPException as error:
-					logger.warning(
-						"Skipping inaccessible STAC Collection %s: %s",
-						collection_location,
-						error,
-					)
+			found_collection_locations.extend(layer_collection_locations)
+		_add_collections(
+			collections,
+			collection_locations,
+			tuple(found_collection_locations),
+			connection,
+			workers,
+		)
 	if not collections:
 		raise ValueError(f"No direct STAC Collections found below: {location}")
 	return collections, collection_locations
@@ -320,9 +470,17 @@ def _collect_catalog_recursively(
 	collections: dict[str, dict[str, Any]],
 	collection_locations: dict[str, str | Path],
 	visited_catalogs: set[str],
+	workers: int,
+	href_matches: tuple[str, ...] = (),
+	href_excludes: tuple[str, ...] = (),
 ) -> None:
 	"""Collect direct Collections, then recursively visit child Catalogs."""
-	children = _child_locations(catalog, location)
+	children = _child_locations(
+		catalog,
+		location,
+		href_matches=href_matches,
+		href_excludes=href_excludes,
+	)
 	direct_collections = tuple(
 		child for child in children if _is_collection_location(child)
 	)
@@ -337,19 +495,13 @@ def _collect_catalog_recursively(
 	)
 	for collection_location in direct_collections:
 		logger.info("Collection: %s", collection_location)
-		try:
-			_add_collection(
-				collections,
-				collection_locations,
-				collection_location,
-				connection,
-			)
-		except duckdb.HTTPException as error:
-			logger.warning(
-				"Skipping inaccessible STAC Collection %s: %s",
-				collection_location,
-				error,
-			)
+	_add_collections(
+		collections,
+		collection_locations,
+		direct_collections,
+		connection,
+		workers,
+	)
 	for catalog_location in child_catalogs:
 		catalog_key = str(catalog_location)
 		if catalog_key in visited_catalogs:
@@ -380,6 +532,7 @@ def _collect_catalog_recursively(
 			collections,
 			collection_locations,
 			visited_catalogs,
+			workers,
 		)
 
 
@@ -477,6 +630,15 @@ def _collection_row(
 		"providers": collection.get("providers"),
 		"datetime": datetime,
 	}
+	for name, value in collection.items():
+		if ":" not in name:
+			continue
+		if name in row:
+			raise ValueError(
+				f"Namespaced STAC Collection attribute collides with "
+				f"top-level field '{name}': {location}"
+			)
+		row[name] = value
 	if start_datetime is not None and end_datetime is not None:
 		row["start_datetime"] = start_datetime
 		row["end_datetime"] = end_datetime
@@ -486,6 +648,7 @@ def _collection_row(
 def _item_row(
 	item: dict[str, Any],
 	location: str | Path,
+	inherited_properties: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
 	"""Create one Feature row from an Item, or skip a non-CRS84 bbox."""
 	if item.get("type") != "Feature":
@@ -515,8 +678,11 @@ def _item_row(
 		"links": _make_link_hrefs_absolute(item, location),
 		"assets": _make_asset_hrefs_absolute(item, location).get("assets", {}),
 	}
+	reserved_fields = frozenset(row)
+	if inherited_properties is not None:
+		row.update(inherited_properties)
 	for name, value in properties.items():
-		if name in row:
+		if name in reserved_fields:
 			raise ValueError(
 				f"STAC Item property collides with top-level field '{name}': "
 				f"{location}"
@@ -525,11 +691,33 @@ def _item_row(
 	return row
 
 
+def _inherited_collection_properties(
+	collection: dict[str, Any],
+) -> dict[str, Any]:
+	"""Return Collection fields that can be inherited by Item rows."""
+	return {
+		name: value
+		for name, value in collection.items()
+		if ":" in name or name in {"gsd", "created", "updated"}
+	}
+
+
+def _read_item_independently(
+	location: str | Path,
+	inherited_properties: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+	"""Load and convert one Item using a worker-owned connection."""
+	item = _load_document_independently(location)
+	return item, _item_row(item, location, inherited_properties)
+
+
 def _rows_for_depth(
 	collections: dict[str, dict[str, Any]],
 	collection_locations: dict[str, str | Path],
 	catalog_depth: str,
 	connection: duckdb.DuckDBPyConnection,
+	workers: int,
+	inherit_collection_fields: bool,
 ) -> list[dict[str, Any]]:
 	"""Build output rows at Collection depth or by following Item links."""
 	if catalog_depth == "collection":
@@ -543,10 +731,15 @@ def _rows_for_depth(
 				rows.append(row)
 		return rows
 
-	rows = []
+	item_sources: list[tuple[str | Path, dict[str, Any]]] = []
 	for collection_id, collection in collections.items():
 		location = collection_locations[collection_id]
-		item_locations = tuple(
+		inherited_properties = (
+			_inherited_collection_properties(collection)
+			if inherit_collection_fields
+			else {}
+		)
+		collection_item_locations = tuple(
 			_resolve_location(location, link["href"])
 			for link in collection.get("links", [])
 			if isinstance(link, dict)
@@ -556,9 +749,16 @@ def _rows_for_depth(
 		logger.info(
 			"Collection %s has %d Item link(s)",
 			collection_id,
-			len(item_locations),
+			len(collection_item_locations),
 		)
-		for item_location in item_locations:
+		item_sources.extend(
+			(item_location, inherited_properties)
+			for item_location in collection_item_locations
+		)
+
+	rows: list[dict[str, Any]] = []
+	if workers == 1 or len(item_sources) < 2:
+		for item_location, inherited_properties in item_sources:
 			try:
 				item = _load_document(item_location, connection)
 			except duckdb.HTTPException as error:
@@ -568,7 +768,35 @@ def _rows_for_depth(
 					error,
 				)
 				continue
-			row = _item_row(item, item_location)
+			row = _item_row(item, item_location, inherited_properties)
+			if row is not None:
+				rows.append(row)
+				logger.info("Added Item %s from %s", item["id"], item_location)
+		return rows
+
+	with ThreadPoolExecutor(max_workers=workers) as executor:
+		futures = [
+			executor.submit(
+				_read_item_independently,
+				item_location,
+				inherited_properties,
+			)
+			for item_location, inherited_properties in item_sources
+		]
+		for (item_location, _), future in zip(
+			item_sources,
+			futures,
+			strict=True,
+		):
+			try:
+				item, row = future.result()
+			except duckdb.HTTPException as error:
+				logger.warning(
+					"Skipping inaccessible STAC Item %s: %s",
+					item_location,
+					error,
+				)
+				continue
 			if row is not None:
 				rows.append(row)
 				logger.info("Added Item %s from %s", item["id"], item_location)
@@ -616,6 +844,10 @@ def create_stac_geoparquet(
 	overwrite: bool = False,
 	catalog_depth: str = "collection",
 	recursive_catalogs: bool = False,
+	workers: int = 1,
+	href_match: str | Sequence[str] | None = None,
+	href_exclude: str | Sequence[str] | None = None,
+	inherit_collection_fields: bool = False,
 ) -> Path:
 	"""Write STAC Collection-derived or linked Item rows to GeoParquet.
 
@@ -630,6 +862,15 @@ def create_stac_geoparquet(
 			``"item"`` follows direct Collection ``rel=item`` links.
 		recursive_catalogs: Follow child Catalog links recursively, processing
 			each Catalog's direct Collections before its child Catalogs.
+		workers: Maximum concurrent Collection or Item JSON loads. The default
+			of one preserves serial processing.
+		href_match: Case-insensitive substring or sequence of required
+			substrings for starting Catalog child hrefs. Every term must match.
+		href_exclude: Case-insensitive substring or sequence of substrings that
+			reject starting Catalog child hrefs when any term matches.
+		inherit_collection_fields: At Item depth, copy namespaced Collection
+			fields plus ``gsd``, ``created``, and ``updated`` into each row.
+			Item properties take precedence.
 
 	Returns:
 		The destination path as a ``Path``.
@@ -643,6 +884,10 @@ def create_stac_geoparquet(
 		raise ValueError(
 			f"catalog_depth must be one of: {', '.join(CATALOG_DEPTHS)}"
 		)
+	if workers < 1:
+		raise ValueError("workers must be at least 1")
+	href_matches = _href_terms(href_match, "href_match")
+	href_excludes = _href_terms(href_exclude, "href_exclude")
 	output = Path(output_path)
 	output.parent.mkdir(parents=True, exist_ok=True)
 	log_path = output.with_suffix(".log")
@@ -690,6 +935,17 @@ def create_stac_geoparquet(
 		if _is_http_url(str(source_location)):
 			connection.execute("INSTALL httpfs")
 			connection.execute("LOAD httpfs")
+		logger.info("Using %d JSON worker(s)", workers)
+		if href_matches:
+			logger.info(
+				"Requiring starting Catalog child href terms: %s",
+				href_matches,
+			)
+		if href_excludes:
+			logger.info(
+				"Excluding starting Catalog child href terms: %s",
+				href_excludes,
+			)
 		document = _load_document(source_location, connection)
 		document_type = document.get("type")
 		if document_type == "Collection":
@@ -707,6 +963,9 @@ def create_stac_geoparquet(
 				source_location,
 				connection,
 				recursive=recursive_catalogs,
+				workers=workers,
+				href_matches=href_matches,
+				href_excludes=href_excludes,
 			)
 		else:
 			raise ValueError(
@@ -734,6 +993,8 @@ def create_stac_geoparquet(
 			collection_locations,
 			catalog_depth,
 			connection,
+			workers,
+			inherit_collection_fields,
 		)
 		logger.info(
 			"Writing %d row(s) from %d Collection(s) to %s",
@@ -827,6 +1088,17 @@ def create_stac_geoparquet(
 	return output
 
 
+def _positive_int(value: str) -> int:
+	"""Parse a positive command-line integer."""
+	try:
+		parsed = int(value)
+	except ValueError as error:
+		raise argparse.ArgumentTypeError("must be an integer") from error
+	if parsed < 1:
+		raise argparse.ArgumentTypeError("must be at least 1")
+	return parsed
+
+
 def parse_arguments() -> argparse.Namespace:
 	"""Parse command-line arguments for the STAC GeoParquet converter."""
 	parser = argparse.ArgumentParser(
@@ -862,6 +1134,42 @@ def parse_arguments() -> argparse.Namespace:
 			"Collections."
 		),
 	)
+	parser.add_argument(
+		"--href-match",
+		action="append",
+		metavar="TEXT",
+		help=(
+			"Require TEXT in starting Catalog child hrefs; repeat to require "
+			"all terms (case-insensitive)."
+		),
+	)
+	parser.add_argument(
+		"--href-exclude",
+		action="append",
+		metavar="TEXT",
+		help=(
+			"Reject starting Catalog child hrefs containing TEXT; repeat to "
+			"exclude any matching term (case-insensitive)."
+		),
+	)
+	parser.add_argument(
+		"--inherit-collection-fields",
+		action="store_true",
+		help=(
+			"At Item depth, inherit namespaced Collection fields plus gsd, "
+			"created, and updated; Item properties take precedence."
+		),
+	)
+	parser.add_argument(
+		"--workers",
+		type=_positive_int,
+		default=1,
+		metavar="N",
+		help=(
+			"Load independent Collection and Item JSON documents with up to "
+			"N workers (default: %(default)s)."
+		),
+	)
 	return parser.parse_args()
 
 
@@ -876,6 +1184,10 @@ def main() -> None:
 			overwrite=arguments.overwrite,
 			catalog_depth=arguments.catalog_depth,
 			recursive_catalogs=arguments.recursive_catalogs,
+			workers=arguments.workers,
+			href_match=arguments.href_match,
+			href_exclude=arguments.href_exclude,
+			inherit_collection_fields=arguments.inherit_collection_fields,
 		)
 	except (FileExistsError, PermissionError):
 		raise SystemExit(1) from None

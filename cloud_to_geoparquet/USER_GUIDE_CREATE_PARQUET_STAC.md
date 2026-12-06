@@ -17,6 +17,7 @@ Run the commands in this guide from the `cloud_to_geoparquet` project root.
 - [Command-Line Options](#command-line-options)
 - [How Catalogs Are Traversed](#how-catalogs-are-traversed)
 - [Collection Depth And Item Depth](#collection-depth-and-item-depth)
+- [Parallel JSON Loading](#parallel-json-loading)
 - [Worked Examples](#worked-examples)
 - [Output File](#output-file)
 - [Querying The Output](#querying-the-output)
@@ -78,6 +79,10 @@ child stops the run with a clear error.
 run_create_stac source output [--overwrite]
                               [--catalog-depth {collection,item}]
                               [--recursive-catalogs]
+                              [--href-match TEXT]...
+                              [--href-exclude TEXT]...
+                              [--inherit-collection-fields]
+                              [--workers N]
 ```
 
 | Argument | Description |
@@ -88,6 +93,10 @@ run_create_stac source output [--overwrite]
 | `--catalog-depth collection` | Default. Write one row per Collection, using the Collection's `assets`. |
 | `--catalog-depth item` | Follow each Collection's `rel=item` links and write one row per Item, using the Item's `assets`. |
 | `--recursive-catalogs` | Follow child Catalog links at every level, processing each Catalog's Collections before its child Catalogs. |
+| `--href-match TEXT` | Require `TEXT` in starting Catalog child hrefs, using case-insensitive matching. Repeat the option to require every term. |
+| `--href-exclude TEXT` | Reject starting Catalog child hrefs containing `TEXT`. Repeat the option to reject hrefs matching any excluded term. |
+| `--inherit-collection-fields` | At Item depth, copy namespaced Collection fields plus `gsd`, `created`, and `updated` into every Item row. Item properties take precedence. |
+| `--workers N` | Load independent Collection and Item JSON documents with up to `N` workers. Default: `1` (serial). |
 
 ## How Catalogs Are Traversed
 
@@ -96,6 +105,37 @@ The tool first loads `source` and checks its `type`:
 - **Collection**: that single Collection is used. No traversal happens.
 - **Catalog**: Collections are discovered using one of the modes below.
 - Anything else stops the run.
+
+### Filtering Starting Catalog Links
+
+Use `--href-match TEXT` and `--href-exclude TEXT` to select a subset of the
+starting Catalog's `rel=child` links. Matching is a case-insensitive substring
+comparison against the href string in the Catalog JSON. Every repeated
+`--href-match` term must occur, while an href is rejected if any repeated
+`--href-exclude` term occurs. Skipped links are reported in the log.
+
+For example, `--href-match auckland` matches imagery hrefs such as
+`./auckland/auckland-central_2023_0.06m/rgb/2193/collection.json`.
+`--href-match nz_topo50_carto_text` matches the root child
+`./nz_topo50_carto_text/catalog.json`.
+
+For example, this includes hrefs containing both `west-coast` and `2002`, then
+excludes RGB-NIR Collections:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  stac_examples\west-coast-2002-rgb.parquet `
+  --href-match west-coast `
+  --href-match 2002 `
+  --href-exclude rgbnir `
+  --overwrite
+```
+
+Only the starting Catalog is filtered. Once a child Catalog matches, its links
+are traversed normally, so a descendant such as `./year=2026/catalog.json`
+does not also need to contain the match text. The option has no effect when
+the source itself is a Collection.
 
 ### Default Mode (No `--recursive-catalogs`)
 
@@ -203,6 +243,13 @@ Each row is built from the Collection:
 | `title`, `description`, `license`, `providers` | Copied from the Collection |
 | `datetime` | Collection `updated`, else `created`, else temporal start |
 | `start_datetime`, `end_datetime` | Temporal interval, when both ends are set |
+| Namespaced attributes such as `linz:region` | Copied from the Collection as top-level columns with names preserved |
+
+Provider-specific namespaced attributes are identified by a colon in the
+Collection key. This includes LINZ fields such as `linz:lifecycle`,
+`linz:geospatial_category`, `linz:region`, and `linz:slug`. Non-namespaced
+unknown attributes are retained in the embedded Collection metadata but are
+not added as output columns.
 
 ### `--catalog-depth item`
 
@@ -237,6 +284,31 @@ Each row uses the Item's own `id`, `collection`, `geometry`, `bbox`, `links`
 and `assets`. Every key in the Item's `properties` (for example `datetime`,
 `proj:epsg`, `gsd`) becomes a top-level column.
 
+Add `--inherit-collection-fields` when Item rows also need Collection metadata.
+It copies all namespaced Collection fields, such as `linz:region` and
+`linz:slug`, plus `gsd`, `created`, and `updated` into every Item row. If an
+Item contains a property with the same name, the Item's value is retained.
+Without the option, Item rows contain only Item properties.
+
+For example, this writes Carterton RGB Item rows with the Collection metadata
+inherited:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  stac_examples\carterton_2025.parquet `
+  --href-match wellington `
+  --href-match carterton_2025 `
+  --href-exclude rgbnir `
+  --catalog-depth item `
+  --inherit-collection-fields `
+  --workers 8 `
+  --overwrite
+```
+
+This command excludes RGB-NIR Collections. To select RGB-NIR instead, replace
+`--href-exclude rgbnir` with `--href-match rgbnir`.
+
 Notes:
 
 - Only `rel=item` links on Collections are followed. Item links placed directly
@@ -245,6 +317,25 @@ Notes:
   Item's own URL. Absolute `https://` and `s3://` hrefs are kept as they are.
 - Large imagery Collections can have tens of thousands of Items, and each Item
   is a separate HTTP request. Test item depth on a single Collection first.
+
+## Parallel JSON Loading
+
+Use `--workers` to opt into bounded parallel loading when a Catalog contains
+many Collections or a Collection contains many Items:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/auckland/auckland-central_2023_0.06m/rgb/2193/collection.json `
+  stac_examples\auckland-central-2023-tiles.parquet `
+  --catalog-depth item `
+  --workers 8 `
+  --overwrite
+```
+
+Each worker owns its DuckDB connection. Loaded documents are merged in their
+original link order, preserving deterministic output and duplicate Collection
+checks. The default is `--workers 1`. Start with `4` or `8`; larger values may
+cause HTTP throttling or place unnecessary load on the remote service.
 
 ## Worked Examples
 
@@ -273,11 +364,16 @@ uv run python -m src.run_create_stac `
 
 ### LINZ GeoParquet: One Layer, All Versions
 
+This starts at the main Catalog, selects the Airport child Catalog, processes
+its direct `latest/collection.json`, and then follows its nested Catalogs:
+
 ```powershell
 uv run python -m src.run_create_stac `
-  https://d1jzh93b1t1cv.cloudfront.net/data/airport/catalog.json `
-  stac_examples\airport-versions.parquet `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\airport.parquet `
+  --href-match airport `
   --recursive-catalogs `
+  --workers 8 `
   --overwrite
 ```
 
@@ -381,6 +477,14 @@ FROM 'stac_examples/linz-collections.parquet'
 ORDER BY id;
 ```
 
+Namespaced Collection columns retain their original names, so quote them in
+SQL:
+
+```sql
+SELECT id, "linz:region", "linz:lifecycle", "linz:slug"
+FROM 'stac_examples/auckland-collections.parquet';
+```
+
 Find imagery tiles that intersect an area:
 
 ```sql
@@ -447,6 +551,8 @@ output = create_stac_geoparquet(
     overwrite=True,
     catalog_depth="collection",   # or "item"
     recursive_catalogs=False,
+    workers=8,
+    href_match="nz_topo50_carto_text",
 )
 print(output)
 ```

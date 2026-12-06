@@ -130,6 +130,50 @@ uv run python -m src.run_create_stac `
 
 Deeper historical Catalog children are not traversed by default.
 
+Use `--href-match` to keep only starting Catalog child links whose href
+contains a case-insensitive substring. Repeat it to require every supplied
+substring, and use repeatable `--href-exclude` values to reject hrefs
+containing any excluded substring. For example, this reads only Auckland
+Collections from the LINZ imagery root Catalog:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  stac_examples\auckland-collections.parquet `
+  --href-match auckland `
+  --overwrite
+```
+
+This selects 2002 West Coast RGB Collections while excluding RGB-NIR:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  stac_examples\west-coast-2002-rgb.parquet `
+  --href-match west-coast `
+  --href-match 2002 `
+  --href-exclude rgbnir `
+  --overwrite
+```
+
+The filter applies only to the starting Catalog. After a child link matches,
+normal traversal continues inside that Catalog, including nested links such as
+`year=2026/catalog.json` when `--recursive-catalogs` is used.
+
+For example, this selects the Airport branch from the LINZ Topographic root,
+processes its direct `latest/collection.json`, and then follows its nested
+Catalogs:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\airport.parquet `
+  --href-match airport `
+  --recursive-catalogs `
+  --workers 8 `
+  --overwrite
+```
+
 ### Full Recursive LINZ Example
 
 Add `--recursive-catalogs` to process each Catalog's direct Collections first
@@ -175,6 +219,25 @@ Progress is printed while each layer Catalog and Collection is processed. The
 same messages are written beside the output using its filename stem, such as
 `stac_examples\items.log` for `stac_examples\items.parquet`.
 
+### Parallel JSON Loading
+
+JSON loading is serial by default. Use `--workers` to opt into bounded parallel
+loading of independent Collection and Item documents:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/auckland/auckland-central_2023_0.06m/rgb/2193/collection.json `
+  stac_examples\auckland-central-items.parquet `
+  --catalog-depth item `
+  --workers 8 `
+  --overwrite
+```
+
+Each worker uses its own DuckDB connection. Results are merged in source-link
+order so output ordering and duplicate Collection checks remain deterministic.
+Start with a conservative value such as `4` or `8`; high values may trigger
+remote HTTP throttling. `--workers 1` retains serial behavior.
+
 ### Choose Collection Or Item Assets
 
 The existing `--catalog-depth` option controls where output assets come from:
@@ -212,6 +275,15 @@ Item properties such as `proj:epsg`, timestamps, and table metadata are
 flattened to top-level Parquet columns. Relative Item asset hrefs are resolved
 against the Item JSON location; already absolute HTTPS and S3 hrefs are
 retained.
+
+At Item depth, add `--inherit-collection-fields` to copy every namespaced
+Collection field plus `gsd`, `created`, and `updated` into each Item row. If an
+Item provides the same property, the Item value takes precedence.
+
+At Collection depth, provider-specific namespaced attributes are also flattened
+to top-level Parquet columns while preserving their names. For example,
+`linz:lifecycle`, `linz:region`, and `linz:slug` become queryable columns.
+Quote names containing a colon in SQL, such as `"linz:region"`.
 
 Use `--overwrite` to delete and replace an existing output file. Without that
 option, the existing file is retained and a clear message is printed and

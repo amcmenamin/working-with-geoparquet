@@ -120,6 +120,37 @@ def test_creates_collection_row_with_collection_metadata(
 	}
 
 
+def test_flattens_namespaced_collection_attributes(
+	tmp_path: Path,
+) -> None:
+	collection_path = tmp_path / "collection.json"
+	output_path = tmp_path / "items.parquet"
+	collection = _write_collection(collection_path)
+	collection["linz:lifecycle"] = "completed"
+	collection["linz:region"] = "auckland"
+	collection["provider_note"] = "not namespaced"
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+
+	create_stac_geoparquet(collection_path, output_path)
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"""
+			SELECT "linz:lifecycle", "linz:region"
+			FROM read_parquet(?)
+			""",
+			[str(output_path)],
+		).fetchone() == ("completed", "auckland")
+		column_names = {
+			row[0]
+			for row in connection.execute(
+				"DESCRIBE SELECT * FROM read_parquet(?)",
+				[str(output_path)],
+			).fetchall()
+		}
+	assert "provider_note" not in column_names
+
+
 def test_rejects_non_collection_json(tmp_path: Path) -> None:
 	collection_path = tmp_path / "collection.json"
 	collection_path.write_text(
@@ -260,6 +291,179 @@ def test_discovers_direct_collections_from_layer_catalogs(
 	assert "Created STAC GeoParquet with 1 row(s)" in log_content
 
 
+def test_href_match_filters_starting_catalog_collection_links(
+	tmp_path: Path,
+) -> None:
+	catalog_path = tmp_path / "catalog.json"
+	auckland_folder = tmp_path / "auckland"
+	auckland_folder.mkdir()
+	catalog_path.write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{
+						"rel": "child",
+						"href": "./auckland/collection.json",
+					},
+					{
+						"rel": "child",
+						"href": "./wellington/collection.json",
+					},
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	_write_collection(auckland_folder / "collection.json", "auckland")
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(
+		catalog_path,
+		output_path,
+		href_match="AUCKLAND",
+	)
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("auckland",)]
+	log_content = output_path.with_suffix(".log").read_text(encoding="utf-8")
+	assert "Skipping child href that does not match 'AUCKLAND'" in log_content
+
+
+def test_href_filters_require_all_matches_and_apply_exclusions(
+	tmp_path: Path,
+) -> None:
+	catalog_path = tmp_path / "catalog.json"
+	rgb_folder = (
+		tmp_path
+		/ "west-coast"
+		/ "west-coast_snc30003_2002_0.75m"
+		/ "rgb"
+		/ "2193"
+	)
+	rgb_folder.mkdir(parents=True)
+	catalog_path.write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{
+						"rel": "child",
+						"href": (
+							"./west-coast/"
+							"west-coast_snc30003_2002_0.75m/"
+							"rgbnir/2193/collection.json"
+						),
+					},
+					{
+						"rel": "child",
+						"href": (
+							"./west-coast/"
+							"west-coast_snc30003_2002_0.75m/"
+							"rgb/2193/collection.json"
+						),
+					},
+					{
+						"rel": "child",
+						"href": (
+							"./west-coast/"
+							"west-coast_snc30003_2023_0.3m/"
+							"rgb/2193/collection.json"
+						),
+					},
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	_write_collection(rgb_folder / "collection.json", "west-coast-rgb")
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(
+		catalog_path,
+		output_path,
+		href_match=("west-coast", "2002"),
+		href_exclude="rgbnir",
+	)
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("west-coast-rgb",)]
+	log_content = output_path.with_suffix(".log").read_text(encoding="utf-8")
+	assert "matching excluded term 'rgbnir'" in log_content
+	assert "does not contain all required terms" in log_content
+
+
+def test_href_match_does_not_filter_descendant_catalog_links(
+	tmp_path: Path,
+) -> None:
+	root_catalog_path = tmp_path / "catalog.json"
+	layer_folder = tmp_path / "nz_topo50_carto_text"
+	year_folder = layer_folder / "year=2026"
+	collection_folder = year_folder / "latest"
+	collection_folder.mkdir(parents=True)
+	root_catalog_path.write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{
+						"rel": "child",
+						"href": "./nz_topo50_carto_text/catalog.json",
+					},
+					{"rel": "child", "href": "./other/catalog.json"},
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	(layer_folder / "catalog.json").write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{"rel": "child", "href": "./year=2026/catalog.json"}
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	(year_folder / "catalog.json").write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{"rel": "child", "href": "./latest/collection.json"}
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	_write_collection(
+		collection_folder / "collection.json",
+		"nz_topo50_carto_text",
+	)
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(
+		root_catalog_path,
+		output_path,
+		recursive_catalogs=True,
+		href_match="nz_topo50_carto_text",
+	)
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("nz_topo50_carto_text",)]
+
+
 def test_recursively_discovers_collections_before_child_catalogs(
 	tmp_path: Path,
 ) -> None:
@@ -375,15 +579,101 @@ def test_recursive_catalogs_reject_duplicate_collection_ids(
 		)
 
 
+def test_parallel_collection_loading_preserves_link_order(
+	tmp_path: Path,
+) -> None:
+	catalog_path = tmp_path / "catalog.json"
+	first_folder = tmp_path / "first"
+	second_folder = tmp_path / "second"
+	first_folder.mkdir()
+	second_folder.mkdir()
+	catalog_path.write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"links": [
+					{"rel": "child", "href": "./second/collection.json"},
+					{"rel": "child", "href": "./first/collection.json"},
+				],
+			}
+		),
+		encoding="utf-8",
+	)
+	_write_collection(first_folder / "collection.json", "first")
+	_write_collection(second_folder / "collection.json", "second")
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(catalog_path, output_path, workers=2)
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("second",), ("first",)]
+
+
+def test_rejects_non_positive_worker_count(tmp_path: Path) -> None:
+	collection_path = tmp_path / "collection.json"
+	_write_collection(collection_path)
+
+	with pytest.raises(ValueError, match="workers must be at least 1"):
+		create_stac_geoparquet(
+			collection_path,
+			tmp_path / "items.parquet",
+			workers=0,
+		)
+
+
+def test_parse_arguments_accepts_href_match(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_create_stac",
+			"catalog.json",
+			"items.parquet",
+			"--href-match",
+			"west-coast",
+			"--href-match",
+			"2002",
+			"--href-exclude",
+			"rgbnir",
+			"--inherit-collection-fields",
+		],
+	)
+
+	arguments = stac_module.parse_arguments()
+
+	assert arguments.href_match == ["west-coast", "2002"]
+	assert arguments.href_exclude == ["rgbnir"]
+	assert arguments.inherit_collection_fields is True
+
+
 def test_item_depth_follows_item_links_and_flattens_properties(
 	tmp_path: Path,
 ) -> None:
 	collection_path = tmp_path / "collection.json"
 	item_path = tmp_path / "items" / "airport.json"
+	second_item_path = tmp_path / "items" / "airport-2.json"
 	item_path.parent.mkdir()
 	collection = _write_collection(collection_path)
+	collection["linz:lifecycle"] = "completed"
+	collection["linz:region"] = "wellington"
+	collection["gsd"] = 0.075
+	collection["created"] = "2026-01-28T21:21:21Z"
+	collection["updated"] = "2026-05-21T23:37:14Z"
 	collection["links"] = [
-		{"rel": "item", "href": "./items/airport.json", "type": "application/json"}
+		{
+			"rel": "item",
+			"href": "./items/airport.json",
+			"type": "application/json",
+		},
+		{
+			"rel": "item",
+			"href": "./items/airport-2.json",
+			"type": "application/json",
+		},
 	]
 	collection_path.write_text(json.dumps(collection), encoding="utf-8")
 	item_path.write_text(
@@ -402,6 +692,7 @@ def test_item_depth_follows_item_links_and_flattens_properties(
 				"properties": {
 					"datetime": "2026-01-01T00:00:00Z",
 					"category": "regional",
+					"gsd": 0.1,
 				},
 				"links": [],
 				"assets": {
@@ -414,22 +705,36 @@ def test_item_depth_follows_item_links_and_flattens_properties(
 		),
 		encoding="utf-8",
 	)
+	second_item = json.loads(item_path.read_text(encoding="utf-8"))
+	second_item["id"] = "airport-2"
+	second_item_path.write_text(json.dumps(second_item), encoding="utf-8")
 	output_path = tmp_path / "items.parquet"
 
 	create_stac_geoparquet(
 		collection_path,
 		output_path,
 		catalog_depth="item",
+		workers=2,
+		inherit_collection_fields=True,
 	)
 
 	with duckdb.connect() as connection:
 		connection.execute("LOAD spatial")
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("airport-1",), ("airport-2",)]
 		assert connection.execute(
 			"""
 			SELECT
 				id,
 				collection,
 				category,
+				"linz:lifecycle",
+				"linz:region",
+				gsd,
+				created = TIMESTAMPTZ '2026-01-28T21:21:21Z',
+				updated = TIMESTAMPTZ '2026-05-21T23:37:14Z',
 				assets.data.href,
 				ST_AsText(geometry)
 			FROM read_parquet(?)
@@ -439,6 +744,11 @@ def test_item_depth_follows_item_links_and_flattens_properties(
 			"airport-1",
 			"airports",
 			"regional",
+			"completed",
+			"wellington",
+			0.1,
+			True,
+			True,
 			(item_path.parent / "airport.tif").as_uri(),
 			"POINT (175 -41)",
 		)
