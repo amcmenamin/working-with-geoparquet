@@ -508,6 +508,59 @@ Asset column names depend on the source: `assets.parquet` for LINZ GeoParquet,
 `assets.visual` for LINZ imagery, and the asset key used by each Digital Atlas
 Item. Run `DESCRIBE SELECT * FROM '<file>.parquet'` to see them.
 
+### DuckDB SQL Example - STAC Catalog
+
+Open the catalog database with DuckDB, then query the
+`nz_imagery_rgbnir` view:
+
+```sql
+DESC nz_imagery_rgbnir;
+
+SELECT
+    "linz:geospatial_category",
+    "linz:region",
+    "linz:slug",
+    "linz:geographic_description"
+FROM nz_imagery_rgbnir
+LIMIT 10;
+
+SELECT assets.visual.href
+FROM nz_imagery_rgbnir
+WHERE contains(assets.visual.href, 'BQ35');
+
+SELECT
+    "linz:geospatial_category",
+    "linz:region",
+    "linz:slug",
+    "linz:geographic_description"
+FROM nz_imagery_rgbnir
+WHERE "linz:region" = 'auckland';
+
+SELECT
+    "linz:geospatial_category",
+    "linz:region",
+    "linz:slug",
+    "linz:geographic_description"
+FROM nz_imagery_rgbnir
+WHERE contains("linz:slug", '2024');
+
+SELECT "linz:geographic_description"
+FROM nz_imagery_rgbnir
+GROUP BY "linz:geographic_description";
+```
+
+### DuckDB SQL Commands
+
+These commands are available in the DuckDB interactive shell:
+
+```text
+.help       -- Display help
+.schema     -- List database contents
+.last       -- Show the last query result
+.multiline  -- Display help for multiline input
+.quit       -- Exit DuckDB
+```
+
 ## Errors, Warnings And Skipped Rows
 
 The tool separates problems it can safely work around from ones that mean the
