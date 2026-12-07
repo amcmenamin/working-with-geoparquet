@@ -82,13 +82,32 @@ C:\Data\remote-catalog\hamilton_urban_area\nztopodev\
 └── catalog.duckdb
 ```
 
+`--bbox-name` is optional. Without `--bbox-name`, `--extent` or
+`--extent-geopackage`, each view selects all rows from its remote source and
+the catalog is written directly under `--export-folder`:
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --layer-config src/config/nztopo_layers.yml `
+  --catalog-only `
+  --export-folder C:\Data
+emote-catalog
+```
+
+```text
+C:\Data
+emote-catalog
+ztopodev└── catalog.duckdb
+```
+
 Rerunning the command replaces the matching view definitions; no
 `--overwrite` is needed.
 
 ### Characteristics
 
 - Does not create local GeoParquet files.
-- Views retain bbox and `--query` filters.
+- Views retain spatial and `--query` filters; without a spatial option, all rows
+  are selected.
 - Requires network access when views are queried.
 - Records remote dataset and extent metadata.
 - Does not add `downloads` records.
@@ -253,7 +272,8 @@ One or more spatial extents per view:
 
 Configured names such as `NZ_MAINLAND` and `HAMILTON_URBAN_AREA` are retained.
 Direct coordinate inputs use `EXPLICIT_EXTENT`. GeoPackage features use
-`<layer>_<index>`, for example `study_areas_1`.
+`<layer>_<index>`, for example `study_areas_1`. Views with no spatial filter
+record one `ALL` extent of `-180,-90,180,90`.
 
 ---
 

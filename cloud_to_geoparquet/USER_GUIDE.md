@@ -30,7 +30,7 @@ When no configuration options are supplied, the runner uses:
 - URL file: `src/config/url_data_paths.yml`
 - Layers: `airport` and `building_point`
 - Export folder: `exports`
-- Extents: the NZ regional coverage set (see [Named Bboxes](#named-bboxes))
+- Extents: unrestricted unless a bbox or extent is supplied
 
 The current `nztopodev` URL is stored in `url_data_paths.yml`, rather than in
 the Python source. When `GeoParquetLayer` is used directly from Python, its
@@ -139,7 +139,8 @@ The catalog includes:
 The `extent_name` column retains configured names such as `NZ_MAINLAND`,
 `CHATHAM_ISLANDS`, or `HAMILTON_URBAN_AREA`. Direct `--extent` values use
 `EXPLICIT_EXTENT`. GeoPackage features use `<layer>_<index>`, for example
-`study_areas_1`. Existing catalogs receive the column automatically the next
+`study_areas_1`. Runs without a spatial option record one `ALL` extent of
+`-180,-90,180,90`. Existing catalogs receive the column automatically the next
 time they are updated; previously stored rows remain null until their view is
 registered again.
 
@@ -167,10 +168,25 @@ The default command creates:
 C:\Temp\geoparquet-catalog\nztopodev\catalog.duckdb
 ```
 
-It creates filtered `airport` and `building_point` views using the configured
-remote paths and the default New Zealand extents. Named bboxes, explicit
-extents, GeoPackage extents, and `--query` filters are retained in each view
-definition.
+It creates `airport` and `building_point` views using the configured remote
+paths and all available rows by default. `--bbox-name`, `--extent` and
+`--extent-geopackage` are optional; when one is given, its spatial filter and
+any `--query` filters are retained in each view definition.
+
+Catalog every layer in a layer configuration, with no spatial filter:
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --layer-config src/config/nztopo_layers.yml `
+  --catalog-only `
+  --export-folder C:\Temp\geoparquet-catalog
+```
+
+The views read the HTTPS `nztopodev` URLs directly, and the catalog is written
+to `C:\Temp\geoparquet-catalog
+ztopodev\catalog.duckdb`. The `nztopodev`
+subfolder is the `--url-data-path` key, so it is always added beneath
+`--export-folder`.
 
 The `datasets` table records `source_kind = 'remote'` and stores the remote
 GeoParquet path. Because no local file is produced, no row is added to
@@ -254,7 +270,7 @@ uv run python -m src.run_extract_geoparquet `
   --bbox-name HAMILTON_URBAN_AREA
 ```
 
-This selects layers such as `coastline`, `landcover`, and `marine`, which are
+This selects layers such as `coastline`, `land_cover`, and `marine`, which are
 configured with the `landcover` theme. Theme matching is case-sensitive.
 
 When `--layer-names` is also provided, it supplies the source type and
@@ -444,11 +460,8 @@ names follow Stats NZ Urban Area labels. These bboxes are for coarse
 selection; the exact spatial test uses each feature's geometry.
 
 When no `--bbox-name`, `--extent` or `--extent-geopackage` is given, the runner
-exports the NZ regional coverage set: `NZ_MAINLAND`, `CHATHAM_ISLANDS`,
-`SNARES_ISLANDS`, `AUCKLAND_ISLANDS`, `CAMPBELL_ISLAND`, `ANTIPODES_ISLANDS`,
-`BOUNTY_ISLANDS`, `RAOUL_ISLAND` and `MACAULEY_CURTIS_ISLANDS`. Each area is
-queried separately, so the dispersed islands do not become one large
-ocean-sized query, and the results are written to one file per layer.
+selects all rows from each configured source. Use `--bbox-name` or `--extent`
+when only one area should be selected.
 
 To add another set of named bboxes, create a file following the
 `<name>_names_bboxes.yml` naming pattern in `src/config`.
@@ -476,10 +489,18 @@ uv run python -m src.run_extract_geoparquet `
   --extent-layer study_area
 ```
 
-The layer must have a declared coordinate reference system. Each geometry is
-transformed to EPSG:4326 and its bbox becomes the export extent. Numbered files
-prevent features from overwriting one another, for example
+Both options are required together: `--extent-geopackage` is the `.gpkg`
+file and `--extent-layer` is the layer inside it. The layer must have a
+declared coordinate reference system. Each geometry is transformed to
+EPSG:4326 and its bbox becomes the export extent. Only the bbox is used, not
+the polygon outline, so features inside the bbox but outside an irregular
+polygon are included. Features are numbered in read order, and numbered files
+prevent them from overwriting one another, for example
 `airport_1.parquet`, `airport_2.parquet`, and `airport_3.parquet`.
+
+With `--catalog-only` or `--create-catalog`, each feature becomes its own view
+(`airport_1`, `airport_2`, ...) in one `catalog.duckdb`, and its `extents` row
+is named `<extent-layer>_<index>`, for example `study_area_1`.
 
 Export the Overture land-cover layer once for each study-area feature:
 
@@ -629,7 +650,7 @@ uv run python -m src.run_extract_geoparquet `
   --export-folder C:\temp\exports
 ```
 
-Run all configured layers using the default NZ regional coverage and URL:
+Run all configured layers without a spatial filter:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -675,7 +696,7 @@ uv run python -m src.run_extract_geoparquet ^
   --export-folder C:\temp\exports
 ```
 
-Run all configured layers using the default NZ regional coverage:
+Run all configured layers without a spatial filter:
 
 ```cmd
 uv run python -m src.run_extract_geoparquet ^
@@ -708,7 +729,7 @@ uv run python -m src.run_extract_geoparquet \
   --export-folder /tmp/geoparquet-exports
 ```
 
-Run all configured layers using the default NZ regional coverage:
+Run all configured layers without a spatial filter:
 
 ```bash
 uv run python -m src.run_extract_geoparquet \
@@ -717,6 +738,5 @@ uv run python -m src.run_extract_geoparquet \
   --export-folder /tmp/geoparquet-exports
 ```
 
-Without `--bbox-name` or `--extent`, these runs export the NZ regional coverage
-set listed under [Named Bboxes](#named-bboxes). Use `--bbox-name` or `--extent`
-when only one area should be exported.
+Without `--bbox-name`, `--extent`, or `--extent-geopackage`, these runs export
+all rows. Use one of those options when only one area should be exported.

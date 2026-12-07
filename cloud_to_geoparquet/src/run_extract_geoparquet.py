@@ -7,12 +7,12 @@ from pathlib import Path
 
 try:
 	from src.configuration import Config
-	from src.extract_geoparquet_layer import GeoParquetLayer
+	from src.extract_geoparquet_layer import WORLD_BBOX, GeoParquetLayer
 	from src.geoparquet_catalog import CatalogExtent, GeoParquetCatalog
 	from src.read_aoi import ReadAoi
 except ModuleNotFoundError:
 	from configuration import Config
-	from extract_geoparquet_layer import GeoParquetLayer
+	from extract_geoparquet_layer import WORLD_BBOX, GeoParquetLayer
 	from geoparquet_catalog import CatalogExtent, GeoParquetCatalog
 	from read_aoi import ReadAoi
 
@@ -171,13 +171,13 @@ def parse_arguments() -> argparse.Namespace:
 	bbox_group.add_argument(
 		"--bbox-name",
 		choices=sorted(GeoParquetLayer.NAMED_BBOXES),
-		help="Named bbox to export instead of all configured New Zealand regions.",
+		help="Named bbox to export instead of selecting all rows.",
 	)
 	bbox_group.add_argument(
 		"--extent",
 		type=parse_extent,
 		metavar="WEST,SOUTH,EAST,NORTH",
-		help="Comma-separated bbox to export instead of all configured New Zealand regions.",
+		help="Comma-separated bbox to export instead of selecting all rows.",
 	)
 	bbox_group.add_argument(
 		"--extent-geopackage",
@@ -241,7 +241,7 @@ def parse_arguments() -> argparse.Namespace:
 
 
 def main() -> None:
-	"""Export the selected layers using the requested or default bbox coverage."""
+	"""Export the selected layers using the requested spatial coverage."""
 	arguments = parse_arguments()
 	if arguments.catalog_folder is not None:
 		catalog_path = arguments.catalog_folder / "catalog.duckdb"
@@ -302,11 +302,6 @@ def main() -> None:
 		url_path_config=arguments.url_path_config,
 		layer_file=arguments.layer_config,
 	)
-	use_new_zealand = (
-		arguments.bbox_name is None
-		and arguments.extent is None
-		and arguments.extent_geopackage is None
-	)
 	if arguments.extent_geopackage is not None:
 		geopackage_extents = ReadAoi(
 			arguments.extent_geopackage, arguments.extent_layer
@@ -320,9 +315,7 @@ def main() -> None:
 			for index, bbox in enumerate(geopackage_extents, start=1)
 		)
 	else:
-		bbox = arguments.bbox_name or (
-			arguments.extent if arguments.extent is not None else "NZ_MAINLAND"
-		)
+		bbox = arguments.bbox_name or arguments.extent
 		extent_exports = ((bbox, ""),)
 	for layer_name in selected_layers:
 		for bbox, output_suffix in extent_exports:
@@ -345,11 +338,8 @@ def main() -> None:
 				export_format=arguments.export_format,
 				database_path=arguments.database_path,
 			)
-			if use_new_zealand:
-				catalog_extents = tuple(
-					CatalogExtent(name, layer.NAMED_BBOXES[name])
-					for name in layer.NZ_BBOX_NAMES
-				)
+			if bbox is None:
+				catalog_extents = (CatalogExtent("ALL", WORLD_BBOX),)
 			elif isinstance(bbox, str):
 				catalog_extents = (CatalogExtent(bbox, layer.bbox),)
 			elif arguments.extent_geopackage is not None:
@@ -364,13 +354,16 @@ def main() -> None:
 				catalog_extents = (
 					CatalogExtent("EXPLICIT_EXTENT", layer.bbox),
 				)
-			export_bboxes = [extent.bbox for extent in catalog_extents]
 			if arguments.catalog_only:
 				catalog = GeoParquetCatalog(
 					layer.output_path.parent / "catalog.duckdb"
 				)
 				entry = catalog.register_remote(
-					layer.build_select_query(export_bboxes),
+					layer.build_select_query(
+						None
+						if bbox is None
+						else [extent.bbox for extent in catalog_extents]
+					),
 					layer.output_table_name,
 					layer.layer_name,
 					layer.parquet_url,
@@ -390,8 +383,8 @@ def main() -> None:
 					f"Output already exists: {layer.output_path}. "
 					"Use --overwrite to replace it."
 				)
-			if use_new_zealand:
-				output_path, copy_query = layer.export_new_zealand()
+			if bbox is None:
+				output_path, copy_query = layer.export_all()
 			else:
 				output_path, copy_query = layer.export_bbox()
 			if arguments.export_format == "duckdb":

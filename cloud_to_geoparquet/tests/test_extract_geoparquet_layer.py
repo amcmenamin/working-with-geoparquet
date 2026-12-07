@@ -55,6 +55,22 @@ def test_query_values_containing_question_marks_are_matched_literally(
 	assert [(row[0], row[1]) for row in rows] == [("what?", "b")]
 
 
+def test_query_all_does_not_apply_a_spatial_filter(tmp_path: Path) -> None:
+	path = tmp_path / "points.parquet"
+	_write_layer(path)
+	layer = GeoParquetLayer(
+		"",
+		"points",
+		bbox=None,
+		parquet_url=str(path),
+	)
+
+	select_query = layer.build_select_query(None)
+
+	assert "ST_MakeEnvelope" not in select_query
+	assert len(layer.query_all()) == 4
+
+
 def test_parquet_url_containing_question_mark_is_quoted_once() -> None:
 	layer = GeoParquetLayer(
 		"",

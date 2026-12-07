@@ -30,6 +30,7 @@ NZ_BBOX_NAMES = (
 	"RAOUL_ISLAND",
 	"MACAULEY_CURTIS_ISLANDS",
 )
+WORLD_BBOX = (-180.0, -90.0, 180.0, 90.0)
 NAMED_BBOX_CONFIG = NamedBBoxes()
 QUERY_FIELD_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -69,7 +70,7 @@ class GeoParquetLayer:
 		self,
 		url_path: str,
 		layer_name: str,
-		bbox: str | tuple[float, float, float, float] = "NZ_MAINLAND",
+		bbox: str | tuple[float, float, float, float] | None = "NZ_MAINLAND",
 		export_folder: str | Path = export_folder,
 		data_path: str = "{layer_name}/latest/",
 		date: str | None = None,
@@ -103,13 +104,18 @@ class GeoParquetLayer:
 		self.database_path = Path(database_path) if database_path is not None else None
 
 	@property
-	def bbox(self) -> tuple[float, float, float, float]:
+	def bbox(self) -> tuple[float, float, float, float] | None:
 		"""Return the default bbox used when ``query_bbox()`` has no argument."""
 		return self._bbox
 
 	@bbox.setter
-	def bbox(self, value: str | tuple[float, float, float, float]) -> None:
-		"""Set a named bbox or explicit ``(west, south, east, north)`` extent."""
+	def bbox(
+		self, value: str | tuple[float, float, float, float] | None
+	) -> None:
+		"""Set a named bbox, explicit extent, or no spatial restriction."""
+		if value is None:
+			self._bbox = None
+			return
 		if isinstance(value, str):
 			self._bbox = self.BBOXES.get_bbox(value)
 			return
@@ -163,7 +169,20 @@ class GeoParquetLayer:
 		self, bbox: tuple[float, float, float, float] | None = None
 	) -> list[tuple[object, ...]]:
 		"""Return rows that intersect an explicit or configured default bbox."""
-		return self.query_bboxes((self.bbox if bbox is None else bbox,))
+		if bbox is None and self.bbox is None:
+			return self.query_all()
+		selected_bbox = self.bbox if bbox is None else bbox
+		assert selected_bbox is not None
+		return self.query_bboxes((selected_bbox,))
+
+	def query_all(self) -> list[tuple[object, ...]]:
+		"""Return all rows that match the configured attribute filters."""
+		connection = duckdb.connect()
+		try:
+			self._configure_connection(connection)
+			return connection.execute(self.build_select_query(None)).fetchall()
+		finally:
+			connection.close()
 
 	def query_new_zealand(self) -> list[tuple[object, ...]]:
 		"""Return rows from mainland New Zealand and selected offshore islands."""
@@ -191,7 +210,13 @@ class GeoParquetLayer:
 		self, bbox: tuple[float, float, float, float] | None = None
 	) -> tuple[Path, str]:
 		"""Export the configured or explicit bbox and return its path and SQL."""
+		if bbox is None and self.bbox is None:
+			return self.export_all()
 		return self.export_bboxes((self.bbox if bbox is None else bbox,))
+
+	def export_all(self) -> tuple[Path, str]:
+		"""Export all rows that match the configured attribute filters."""
+		return self._export_select_query(self.build_select_query(None))
 
 	def export_new_zealand(self) -> tuple[Path, str]:
 		"""Export mainland New Zealand and selected offshore islands with COPY."""
@@ -207,38 +232,42 @@ class GeoParquetLayer:
 	def build_select_query(
 		self, bboxes: set[tuple[float, float, float, float]]
 		| tuple[tuple[float, float, float, float], ...]
-		| list[tuple[float, float, float, float]],
+		| list[tuple[float, float, float, float]]
+		| None,
 	) -> str:
 		"""Build the filtered SELECT used by exports and remote catalog views."""
-		if not bboxes:
+		if bboxes is not None and not bboxes:
 			raise ValueError("at least one bbox is required for export")
 
 		conditions = []
-		for west, south, east, north in bboxes:
-			west, south, east, north = (
-				_sql_literal(value) for value in (west, south, east, north)
-			)
-			conditions.append(f"""
-				(bbox.xmax >= {west}
-					AND bbox.xmin <= {east}
-					AND bbox.ymax >= {south}
-					AND bbox.ymin <= {north}
-					AND ST_Intersects(
-						geometry,
-						ST_MakeEnvelope({west}, {south}, {east}, {north})
-					)
+		if bboxes is not None:
+			for west, south, east, north in bboxes:
+				west, south, east, north = (
+					_sql_literal(value) for value in (west, south, east, north)
 				)
-			""")
+				conditions.append(f"""
+					(bbox.xmax >= {west}
+						AND bbox.xmin <= {east}
+						AND bbox.ymax >= {south}
+						AND bbox.ymin <= {north}
+						AND ST_Intersects(
+							geometry,
+							ST_MakeEnvelope({west}, {south}, {east}, {north})
+						)
+					)
+				""")
 
 		select_query = (
 			f"SELECT * FROM read_parquet({_sql_literal(self.parquet_url)}) "
-			"WHERE (" + " OR ".join(conditions) + ")"
 		)
-		for field, value in self.query:
+		if conditions:
+			select_query += "WHERE (" + " OR ".join(conditions) + ")"
+		for index, (field, value) in enumerate(self.query):
+			joiner = " AND" if conditions or index else " WHERE"
 			if value is None:
-				select_query += f" AND {field} IS NULL"
+				select_query += f"{joiner} {field} IS NULL"
 			else:
-				select_query += f" AND {field} = {_sql_literal(value)}"
+				select_query += f"{joiner} {field} = {_sql_literal(value)}"
 		return select_query
 
 	def _export_select_query(self, select_query: str) -> tuple[Path, str]:

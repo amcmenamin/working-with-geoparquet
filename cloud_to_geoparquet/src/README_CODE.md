@@ -119,7 +119,7 @@ All writes for one registration happen in a single transaction, and the metadata
 - `main()`:
   1. In `--catalog-folder` mode, catalogs the existing files in the folder and stops.
   2. Selects layers from `--layer-names`, a `--theme` filter, `--layer-config`, or the default (`airport`, `building_point`).
-  3. Selects extents from `--bbox-name`, `--extent`, `--extent-geopackage`, or the default NZ coverage.
+  3. Selects extents from `--bbox-name`, `--extent`, `--extent-geopackage`. All three are optional; with none of them every row is selected (no spatial filter).
   4. For each layer and extent: builds a `GeoParquetLayer`, then exports it (or only catalogs it), then optionally catalogs it and splits it by geometry type.
   5. Logs the executed SQL to `extract_geoparquet.log` in the export folder.
 - An existing GeoParquet output raises `FileExistsError` unless `--overwrite` is given. `--overwrite` is rejected for the `duckdb` format and `--catalog-only`.
