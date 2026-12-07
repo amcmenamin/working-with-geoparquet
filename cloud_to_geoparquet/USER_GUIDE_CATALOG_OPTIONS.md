@@ -32,11 +32,17 @@ uv run python -m src.run_extract_geoparquet `
 Example output:
 
 ```text
-C:\Data\exports\nztopodev\
+C:\Data\exports\hamilton_urban_area\nztopodev\
 ├── airport.parquet
 ├── building_point.parquet
 └── catalog.duckdb
 ```
+
+`--bbox-name` adds the lowercase `hamilton_urban_area` subfolder. Without it
+the files are written directly under `C:\Data\exports\nztopodev\`.
+
+To rerun the same export, add `--overwrite`; existing GeoParquet files are
+otherwise protected and the run stops with an error.
 
 ### Characteristics
 
@@ -72,9 +78,12 @@ uv run python -m src.run_extract_geoparquet `
 Example output:
 
 ```text
-C:\Data\remote-catalog\nztopodev\
+C:\Data\remote-catalog\hamilton_urban_area\nztopodev\
 └── catalog.duckdb
 ```
+
+Rerunning the command replaces the matching view definitions; no
+`--overwrite` is needed.
 
 ### Characteristics
 
@@ -137,7 +146,23 @@ C:\Data\temp\topographic-data-dev-67-full\
 - Stores absolute file paths.
 - Does not add `downloads` records.
 - Refreshes existing matching views.
-- Does not automatically remove views for deleted files.
+- Does not automatically remove views for deleted files. Add `--overwrite` to
+  delete `catalog.duckdb` and rebuild it from the files currently in the
+  folder.
+
+### Example: STAC GeoParquet Files
+
+STAC GeoParquet files are GeoParquet too, so a folder of them can be cataloged
+the same way. For example, after creating files with `src.run_create_stac`
+(see [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md)):
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --catalog-folder stac_examples
+```
+
+Each file, such as `topo_stac_catalog.parquet`, becomes a view such as
+`topo_stac_catalog`, with one row per STAC Collection or Item.
 
 ### Best For
 
@@ -227,7 +252,8 @@ One or more spatial extents per view:
 - West, south, east, and north coordinates
 
 Configured names such as `NZ_MAINLAND` and `HAMILTON_URBAN_AREA` are retained.
-Direct coordinate inputs use `EXPLICIT_EXTENT`.
+Direct coordinate inputs use `EXPLICIT_EXTENT`. GeoPackage features use
+`<layer>_<index>`, for example `study_areas_1`.
 
 ---
 

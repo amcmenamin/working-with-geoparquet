@@ -56,6 +56,12 @@ def parse_query(value: str) -> tuple[str, object]:
 		parsed_value = ast.literal_eval(raw_value.strip())
 	except (ValueError, SyntaxError):
 		parsed_value = raw_value.strip()
+	if parsed_value is not None and not isinstance(
+		parsed_value, (str, int, float, bool)
+	):
+		raise argparse.ArgumentTypeError(
+			"query value must be a string, number, boolean, or None"
+		)
 	return field, parsed_value
 
 
@@ -145,6 +151,15 @@ def parse_arguments() -> argparse.Namespace:
 		help="Catalog existing top-level *.parquet files in a local folder.",
 	)
 	parser.add_argument(
+		"--overwrite",
+		action="store_true",
+		help=(
+			"Replace existing GeoParquet exports, or delete an existing "
+			"catalog.duckdb before rebuilding it with --catalog-folder. "
+			"Without it, an existing export stops the run."
+		),
+	)
+	parser.add_argument(
 		"--query",
 		dest="query",
 		type=parse_query,
@@ -216,6 +231,12 @@ def parse_arguments() -> argparse.Namespace:
 			parser.error(
 				"--catalog-folder cannot be combined with source or extent options"
 			)
+	elif arguments.overwrite and (
+		arguments.export_format == "duckdb" or arguments.catalog_only
+	):
+		parser.error(
+			"--overwrite applies to GeoParquet exports and --catalog-folder"
+		)
 	return arguments
 
 
@@ -224,6 +245,16 @@ def main() -> None:
 	arguments = parse_arguments()
 	if arguments.catalog_folder is not None:
 		catalog_path = arguments.catalog_folder / "catalog.duckdb"
+		if arguments.overwrite and catalog_path.exists():
+			try:
+				catalog_path.unlink()
+			except PermissionError:
+				raise PermissionError(
+					f"Cannot overwrite catalog because it is in use: "
+					f"{catalog_path}. Close the application using the file "
+					"and try again."
+				) from None
+			print(f"Deleted existing catalog: {catalog_path}")
 		entries = GeoParquetCatalog(catalog_path).register_folder(
 			arguments.catalog_folder
 		)
@@ -350,6 +381,15 @@ def main() -> None:
 					f"in {entry.catalog_path}"
 				)
 				continue
+			if (
+				arguments.export_format == "parquet"
+				and layer.output_path.exists()
+				and not arguments.overwrite
+			):
+				raise FileExistsError(
+					f"Output already exists: {layer.output_path}. "
+					"Use --overwrite to replace it."
+				)
 			if use_new_zealand:
 				output_path, copy_query = layer.export_new_zealand()
 			else:

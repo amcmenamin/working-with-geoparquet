@@ -1,5 +1,6 @@
 import duckdb
 import logging
+import math
 import re
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,25 @@ NAMED_BBOX_CONFIG = NamedBBoxes()
 QUERY_FIELD_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def _sql_literal(value: object) -> str:
+	"""Return a DuckDB SQL literal for a string, boolean, or finite number.
+
+	Literals are written directly into the SQL text, so a value containing
+	``?`` or quotes cannot change the structure of the query.
+	"""
+	if isinstance(value, bool):
+		return "TRUE" if value else "FALSE"
+	if isinstance(value, str):
+		return "'" + value.replace("'", "''") + "'"
+	if isinstance(value, (int, float)):
+		if not math.isfinite(value):
+			raise ValueError(f"query value must be finite: {value!r}")
+		return repr(value)
+	raise ValueError(
+		f"query value must be a string, number, boolean, or None: {value!r}"
+	)
+
+
 class GeoParquetLayer:
 	"""Query a remote GeoParquet 1.1 layer with DuckDB Spatial.
 
@@ -59,6 +79,7 @@ class GeoParquetLayer:
 		output_suffix: str = "",
 		export_format: str = "parquet",
 		database_path: str | Path | None = None,
+		parquet_url: str | None = None,
 	) -> None:
 		self.url_path = url_path.rstrip("/")
 		self.layer_name = layer_name
@@ -66,6 +87,7 @@ class GeoParquetLayer:
 		self.date = date
 		self.theme = theme
 		self.url_data_path = url_data_path
+		self._parquet_url = parquet_url
 		for field, _ in query:
 			if not QUERY_FIELD_PATTERN.fullmatch(field):
 				raise ValueError(f"query field must be a simple identifier: {field!r}")
@@ -100,6 +122,8 @@ class GeoParquetLayer:
 	@property
 	def parquet_url(self) -> str:
 		"""Return the configured remote GeoParquet path for this layer."""
+		if self._parquet_url is not None:
+			return self._parquet_url
 		try:
 			path = self.data_path.format(
 				layer_name=self.layer_name,
@@ -156,36 +180,12 @@ class GeoParquetLayer:
 		"""
 		if not bboxes:
 			return []
-
-		conditions = []
-		query_parameters: list[object] = [self.parquet_url]
-		for west, south, east, north in bboxes:
-			conditions.append("""
-				(bbox.xmax >= ?
-					AND bbox.xmin <= ?
-					AND bbox.ymax >= ?
-					AND bbox.ymin <= ?
-					AND ST_Intersects(
-						geometry,
-						ST_MakeEnvelope(?, ?, ?, ?)
-					)
-				)
-			""")
-			query_parameters.extend(
-				[west, east, south, north, west, south, east, north]
-			)
-
-		query = "SELECT * FROM read_parquet(?) WHERE (" + " OR ".join(conditions) + ")"
-		query_parameters.extend(value for _, value in self.query)
-		if self.query:
-			query += " AND " + " AND ".join(
-				f"{field} = ?" for field, _ in self.query
-			)
 		connection = duckdb.connect()
-		connection.execute("SET allow_asterisks_in_http_paths = true")
-		connection.execute("INSTALL spatial")
-		connection.execute("LOAD spatial")
-		return connection.execute(query, query_parameters).fetchall()
+		try:
+			self._configure_connection(connection)
+			return connection.execute(self.build_select_query(bboxes)).fetchall()
+		finally:
+			connection.close()
 
 	def export_bbox(
 		self, bbox: tuple[float, float, float, float] | None = None
@@ -214,53 +214,62 @@ class GeoParquetLayer:
 			raise ValueError("at least one bbox is required for export")
 
 		conditions = []
-		query_parameters: list[object] = [self.parquet_url]
 		for west, south, east, north in bboxes:
-			conditions.append("""
-				(bbox.xmax >= ?
-					AND bbox.xmin <= ?
-					AND bbox.ymax >= ?
-					AND bbox.ymin <= ?
+			west, south, east, north = (
+				_sql_literal(value) for value in (west, south, east, north)
+			)
+			conditions.append(f"""
+				(bbox.xmax >= {west}
+					AND bbox.xmin <= {east}
+					AND bbox.ymax >= {south}
+					AND bbox.ymin <= {north}
 					AND ST_Intersects(
 						geometry,
-						ST_MakeEnvelope(?, ?, ?, ?)
+						ST_MakeEnvelope({west}, {south}, {east}, {north})
 					)
 				)
 			""")
-			query_parameters.extend(
-				[west, east, south, north, west, south, east, north]
-			)
 
-		select_query = "SELECT * FROM read_parquet(?) WHERE (" + " OR ".join(conditions) + ")"
-		query_parameters.extend(value for _, value in self.query)
-		if self.query:
-			select_query += " AND " + " AND ".join(
-				f"{field} = ?" for field, _ in self.query
-			)
-		for query_parameter in query_parameters:
-			if isinstance(query_parameter, str):
-				literal = "'" + query_parameter.replace("'", "''") + "'"
+		select_query = (
+			f"SELECT * FROM read_parquet({_sql_literal(self.parquet_url)}) "
+			"WHERE (" + " OR ".join(conditions) + ")"
+		)
+		for field, value in self.query:
+			if value is None:
+				select_query += f" AND {field} IS NULL"
 			else:
-				literal = str(query_parameter)
-			select_query = select_query.replace("?", literal, 1)
-
+				select_query += f" AND {field} = {_sql_literal(value)}"
 		return select_query
 
 	def _export_select_query(self, select_query: str) -> tuple[Path, str]:
 		"""Export a complete SELECT query to the configured destination."""
 		self.output_path.parent.mkdir(parents=True, exist_ok=True)
 		if self.export_format == "parquet":
-			escaped_output_path = str(self.output_path).replace("'", "''")
+			# Write beside the output and then replace it, so an existing
+			# export is only replaced by a complete new file.
+			temporary_path = self.output_path.with_name(
+				f".{self.output_path.name}.tmp"
+			)
+			escaped_temporary_path = str(temporary_path).replace("'", "''")
 			export_query = (
-				f"COPY ({select_query}) TO '{escaped_output_path}' "
+				f"COPY ({select_query}) TO '{escaped_temporary_path}' "
 				"(FORMAT PARQUET, COMPRESSION ZSTD)"
 			)
 			connection = duckdb.connect()
 			try:
 				self._configure_connection(connection)
 				connection.execute(export_query)
+				try:
+					temporary_path.replace(self.output_path)
+				except PermissionError:
+					raise PermissionError(
+						f"Cannot overwrite output because it is in use: "
+						f"{self.output_path}. Close the application using the "
+						"file and try again."
+					) from None
 			finally:
 				connection.close()
+				temporary_path.unlink(missing_ok=True)
 			return self.output_path, export_query
 
 		quoted_table_name = (
@@ -303,39 +312,42 @@ class GeoParquetLayer:
 			raise FileNotFoundError(f"GeoParquet export not found: {source_path}")
 
 		connection = duckdb.connect()
-		connection.execute("INSTALL spatial")
-		connection.execute("LOAD spatial")
-		geometry_types = connection.execute(
-			"""
-			SELECT DISTINCT ST_GeometryType(geometry)::VARCHAR AS geometry_type
-			FROM read_parquet(?)
-			ORDER BY geometry_type NULLS LAST
-			""",
-			[str(source_path)],
-		).fetchall()
-		escaped_source_path = str(source_path).replace("'", "''")
-		output_paths = []
-		for (geometry_type,) in geometry_types:
-			geometry_label = "null" if geometry_type is None else geometry_type.lower()
-			geometry_output_path = source_path.with_name(
-				f"{source_path.stem}_{geometry_label}{source_path.suffix}"
-			)
-			escaped_output_path = str(geometry_output_path).replace("'", "''")
-			if geometry_type is None:
-				where_clause = "geometry IS NULL"
-			else:
-				escaped_geometry_type = geometry_type.replace("'", "''")
-				where_clause = (
-					f"ST_GeometryType(geometry) = '{escaped_geometry_type}'"
+		try:
+			connection.execute("INSTALL spatial")
+			connection.execute("LOAD spatial")
+			geometry_types = connection.execute(
+				"""
+				SELECT DISTINCT ST_GeometryType(geometry)::VARCHAR AS geometry_type
+				FROM read_parquet(?)
+				ORDER BY geometry_type NULLS LAST
+				""",
+				[str(source_path)],
+			).fetchall()
+			escaped_source_path = str(source_path).replace("'", "''")
+			output_paths = []
+			for (geometry_type,) in geometry_types:
+				geometry_label = "null" if geometry_type is None else geometry_type.lower()
+				geometry_output_path = source_path.with_name(
+					f"{source_path.stem}_{geometry_label}{source_path.suffix}"
 				)
-			copy_query = (
-				f"COPY (SELECT * FROM read_parquet('{escaped_source_path}') "
-				f"WHERE {where_clause}) TO '{escaped_output_path}' "
-				"(FORMAT PARQUET, COMPRESSION ZSTD)"
-			)
-			connection.execute(copy_query)
-			output_paths.append(geometry_output_path)
-		return tuple(output_paths)
+				escaped_output_path = str(geometry_output_path).replace("'", "''")
+				if geometry_type is None:
+					where_clause = "geometry IS NULL"
+				else:
+					escaped_geometry_type = geometry_type.replace("'", "''")
+					where_clause = (
+						f"ST_GeometryType(geometry) = '{escaped_geometry_type}'"
+					)
+				copy_query = (
+					f"COPY (SELECT * FROM read_parquet('{escaped_source_path}') "
+					f"WHERE {where_clause}) TO '{escaped_output_path}' "
+					"(FORMAT PARQUET, COMPRESSION ZSTD)"
+				)
+				connection.execute(copy_query)
+				output_paths.append(geometry_output_path)
+			return tuple(output_paths)
+		finally:
+			connection.close()
 
 
 def main() -> None:

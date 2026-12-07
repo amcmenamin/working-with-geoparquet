@@ -20,29 +20,34 @@ import argparse
 import copy
 import json
 import logging
-from collections.abc import Sequence
+import math
+import re
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import unquote, urljoin, urlsplit
 
 import duckdb
+from pyproj import CRS, Transformer
+from pyproj.exceptions import CRSError, ProjError
 
 
 STAC_GEOPARQUET_VERSION = "1.1.0"
 CATALOG_DEPTHS = ("collection", "item")
+# Delays in seconds before each retry of a document that failed with a
+# network error or a retryable HTTP status.
+RETRY_DELAYS = (1.0, 3.0)
+RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+T = TypeVar("T")
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
-GEOPARQUET_METADATA = {
-	"version": "1.1.0",
-	"primary_column": "geometry",
-	"columns": {
-		"geometry": {
-			"encoding": "WKB",
-			"geometry_types": [],
-		}
-	},
-}
+# GeoParquet ``geo`` metadata is written by DuckDB Spatial when the geometry
+# column is copied to Parquet. It must not also be supplied through
+# KV_METADATA, or the file carries two conflicting ``geo`` keys.
 
 
 def _is_http_url(location: str) -> bool:
@@ -240,21 +245,131 @@ def _make_link_hrefs_absolute(
 	return normalized_links
 
 
-def _add_collection(
-	collections: dict[str, dict[str, Any]],
-	collection_locations: dict[str, str | Path],
-	location: str | Path,
-	connection: duckdb.DuckDBPyConnection,
-) -> None:
-	"""Load one Collection, normalize its assets, and add it to the result."""
-	collection_id, collection = _read_collection(location, connection)
-	_store_collection(
-		collections,
-		collection_locations,
-		location,
-		collection_id,
-		collection,
-	)
+def _http_status(error: BaseException) -> int | None:
+	"""Return the HTTP status code carried by a DuckDB HTTP error, if any."""
+	status = getattr(error, "status_code", None)
+	if isinstance(status, int):
+		return status
+	match = re.search(r"\bHTTP (\d{3})\b", str(error))
+	return int(match.group(1)) if match else None
+
+
+def _is_retryable(error: BaseException) -> bool:
+	"""Return whether a failed load may succeed if it is tried again.
+
+	Network failures (DNS, timeouts, resets) and HTTP 429/5xx responses are
+	retried. Other HTTP responses such as 403 or 404 are not.
+	"""
+	if isinstance(error, duckdb.HTTPException):
+		return _http_status(error) in RETRYABLE_HTTP_STATUSES
+	return isinstance(error, duckdb.IOException)
+
+
+class _DocumentLoader:
+	"""Load STAC documents serially or with a bounded worker pool.
+
+	With one worker every document is read on the caller's connection. With
+	more, each worker thread keeps one DuckDB connection for its lifetime
+	instead of opening a connection per document. Results are always
+	returned in input order so output stays deterministic.
+
+	Network errors are retried with a short backoff. Documents that still
+	cannot be read because of an HTTP or network error are returned as
+	errors for the caller to log and skip; any other error cancels the
+	queued work and is raised.
+	"""
+
+	def __init__(self, connection: duckdb.DuckDBPyConnection, workers: int) -> None:
+		self.connection = connection
+		self.workers = workers
+		self._local = threading.local()
+		self._connections: list[duckdb.DuckDBPyConnection] = []
+		self._lock = threading.Lock()
+		self._executor = (
+			ThreadPoolExecutor(max_workers=workers) if workers > 1 else None
+		)
+
+	def _thread_connection(self, location: str | Path) -> duckdb.DuckDBPyConnection:
+		if self._executor is None:
+			return self.connection
+		connection = getattr(self._local, "connection", None)
+		if connection is None:
+			connection = duckdb.connect()
+			self._local.connection = connection
+			self._local.httpfs_loaded = False
+			with self._lock:
+				self._connections.append(connection)
+		if _is_http_url(str(location)) and not self._local.httpfs_loaded:
+			connection.execute("INSTALL httpfs")
+			connection.execute("LOAD httpfs")
+			self._local.httpfs_loaded = True
+		return connection
+
+	def _call(
+		self,
+		function: Callable[[str | Path, duckdb.DuckDBPyConnection], T],
+		location: str | Path,
+	) -> T:
+		attempts = len(RETRY_DELAYS) + 1
+		for attempt in range(1, attempts + 1):
+			try:
+				return function(location, self._thread_connection(location))
+			except duckdb.IOException as error:
+				if attempt == attempts or not _is_retryable(error):
+					raise
+				delay = RETRY_DELAYS[attempt - 1]
+				logger.warning(
+					"Retrying %s in %.1fs after attempt %d/%d failed: %s",
+					location,
+					delay,
+					attempt,
+					attempts,
+					error,
+				)
+				time.sleep(delay)
+		raise AssertionError("unreachable")
+
+	def map(
+		self,
+		function: Callable[[str | Path, duckdb.DuckDBPyConnection], T],
+		locations: Sequence[str | Path],
+	) -> list[T | duckdb.IOException]:
+		"""Apply *function* to each location, returning results in order.
+
+		An HTTP or network failure is returned in place of its result.
+		"""
+		if self._executor is None or len(locations) < 2:
+			results: list[T | duckdb.IOException] = []
+			for location in locations:
+				try:
+					results.append(self._call(function, location))
+				except duckdb.IOException as error:
+					results.append(error)
+			return results
+
+		futures = [
+			self._executor.submit(self._call, function, location)
+			for location in locations
+		]
+		results = []
+		try:
+			for future in futures:
+				try:
+					results.append(future.result())
+				except duckdb.IOException as error:
+					results.append(error)
+		except BaseException:
+			for future in futures:
+				future.cancel()
+			raise
+		return results
+
+	def close(self) -> None:
+		if self._executor is not None:
+			self._executor.shutdown(wait=True, cancel_futures=True)
+		for connection in self._connections:
+			connection.close()
+		self._connections.clear()
 
 
 def _read_collection(
@@ -285,80 +400,41 @@ def _store_collection(
 	logger.info("Added Collection %s from %s", collection_id, location)
 
 
-def _load_document_independently(location: str | Path) -> dict[str, Any]:
-	"""Load a document with a connection owned by the current worker."""
-	with duckdb.connect() as connection:
-		if _is_http_url(str(location)):
-			connection.execute("LOAD httpfs")
-		return _load_document(location, connection)
-
-
-def _read_collection_independently(
-	location: str | Path,
-) -> tuple[str, dict[str, Any]]:
-	"""Load a Collection using a worker-owned DuckDB connection."""
-	with duckdb.connect() as connection:
-		if _is_http_url(str(location)):
-			connection.execute("LOAD httpfs")
-		return _read_collection(location, connection)
-
-
 def _add_collections(
 	collections: dict[str, dict[str, Any]],
 	collection_locations: dict[str, str | Path],
 	locations: tuple[str | Path, ...],
-	connection: duckdb.DuckDBPyConnection,
-	workers: int,
+	loader: _DocumentLoader,
 ) -> None:
 	"""Load Collections serially or concurrently and merge in link order."""
-	if workers == 1 or len(locations) < 2:
-		for location in locations:
-			try:
-				_add_collection(
-					collections,
-					collection_locations,
-					location,
-					connection,
-				)
-			except duckdb.HTTPException as error:
-				logger.warning(
-					"Skipping inaccessible STAC Collection %s: %s",
-					location,
-					error,
-				)
-		return
-
-	with ThreadPoolExecutor(max_workers=workers) as executor:
-		futures = [
-			executor.submit(_read_collection_independently, location)
-			for location in locations
-		]
-		for location, future in zip(locations, futures, strict=True):
-			try:
-				collection_id, collection = future.result()
-			except duckdb.HTTPException as error:
-				logger.warning(
-					"Skipping inaccessible STAC Collection %s: %s",
-					location,
-					error,
-				)
-				continue
-			_store_collection(
-				collections,
-				collection_locations,
+	for location, result in zip(
+		locations,
+		loader.map(_read_collection, locations),
+		strict=True,
+	):
+		if isinstance(result, duckdb.IOException):
+			logger.warning(
+				"Skipping inaccessible STAC Collection %s: %s",
 				location,
-				collection_id,
-				collection,
+				result,
 			)
+			continue
+		collection_id, collection = result
+		_store_collection(
+			collections,
+			collection_locations,
+			location,
+			collection_id,
+			collection,
+		)
 
 
 def _collections_from_catalog(
 	catalog: dict[str, Any],
 	location: str | Path,
-	connection: duckdb.DuckDBPyConnection,
+	loader: _DocumentLoader,
 	*,
 	recursive: bool = False,
-	workers: int = 1,
 	href_matches: tuple[str, ...] = (),
 	href_excludes: tuple[str, ...] = (),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str | Path]]:
@@ -379,11 +455,10 @@ def _collections_from_catalog(
 		_collect_catalog_recursively(
 			catalog,
 			location,
-			connection,
+			loader,
 			collections,
 			collection_locations,
 			{str(location)},
-			workers,
 			href_matches,
 			href_excludes,
 		)
@@ -416,26 +491,27 @@ def _collections_from_catalog(
 			collections,
 			collection_locations,
 			direct_collections,
-			connection,
-			workers,
+			loader,
 		)
 	else:
 		logger.info("Found %d layer Catalog(s)", len(root_children))
 		found_collection_locations: list[str | Path] = []
-		for index, layer_location in enumerate(root_children, start=1):
+		layer_catalogs = loader.map(_load_document, root_children)
+		for index, (layer_location, layer_catalog) in enumerate(
+			zip(root_children, layer_catalogs, strict=True),
+			start=1,
+		):
 			logger.info(
 				"Layer Catalog %d/%d: %s",
 				index,
 				len(root_children),
 				layer_location,
 			)
-			try:
-				layer_catalog = _load_document(layer_location, connection)
-			except duckdb.HTTPException as error:
+			if isinstance(layer_catalog, duckdb.IOException):
 				logger.warning(
 					"Skipping inaccessible STAC layer Catalog %s: %s",
 					layer_location,
-					error,
+					layer_catalog,
 				)
 				continue
 			if layer_catalog.get("type") != "Catalog":
@@ -455,8 +531,7 @@ def _collections_from_catalog(
 			collections,
 			collection_locations,
 			tuple(found_collection_locations),
-			connection,
-			workers,
+			loader,
 		)
 	if not collections:
 		raise ValueError(f"No direct STAC Collections found below: {location}")
@@ -466,15 +541,18 @@ def _collections_from_catalog(
 def _collect_catalog_recursively(
 	catalog: dict[str, Any],
 	location: str | Path,
-	connection: duckdb.DuckDBPyConnection,
+	loader: _DocumentLoader,
 	collections: dict[str, dict[str, Any]],
 	collection_locations: dict[str, str | Path],
 	visited_catalogs: set[str],
-	workers: int,
 	href_matches: tuple[str, ...] = (),
 	href_excludes: tuple[str, ...] = (),
 ) -> None:
-	"""Collect direct Collections, then recursively visit child Catalogs."""
+	"""Collect direct Collections, then recursively visit child Catalogs.
+
+	Sibling child Catalogs are loaded together through the worker pool and
+	then visited in link order, so output order matches serial traversal.
+	"""
 	children = _child_locations(
 		catalog,
 		location,
@@ -499,9 +577,9 @@ def _collect_catalog_recursively(
 		collections,
 		collection_locations,
 		direct_collections,
-		connection,
-		workers,
+		loader,
 	)
+	unvisited_catalogs: list[str | Path] = []
 	for catalog_location in child_catalogs:
 		catalog_key = str(catalog_location)
 		if catalog_key in visited_catalogs:
@@ -511,14 +589,19 @@ def _collect_catalog_recursively(
 			)
 			continue
 		visited_catalogs.add(catalog_key)
+		unvisited_catalogs.append(catalog_location)
+	child_documents = loader.map(_load_document, unvisited_catalogs)
+	for catalog_location, child_catalog in zip(
+		unvisited_catalogs,
+		child_documents,
+		strict=True,
+	):
 		logger.info("Child Catalog: %s", catalog_location)
-		try:
-			child_catalog = _load_document(catalog_location, connection)
-		except duckdb.HTTPException as error:
+		if isinstance(child_catalog, duckdb.IOException):
 			logger.warning(
 				"Skipping inaccessible STAC child Catalog %s: %s",
 				catalog_location,
-				error,
+				child_catalog,
 			)
 			continue
 		if child_catalog.get("type") != "Catalog":
@@ -528,11 +611,10 @@ def _collect_catalog_recursively(
 		_collect_catalog_recursively(
 			child_catalog,
 			catalog_location,
-			connection,
+			loader,
 			collections,
 			collection_locations,
 			visited_catalogs,
-			workers,
 		)
 
 
@@ -547,43 +629,124 @@ def _bbox_struct(bbox: Any, location: str | Path) -> dict[str, float]:
 	return {"xmin": xmin, "ymin": ymin, "xmax": xmax, "ymax": ymax}
 
 
+def _ring(xmin: float, ymin: float, xmax: float, ymax: float) -> list[list[float]]:
+	"""Return a closed rectangular GeoJSON ring."""
+	return [
+		[xmin, ymin],
+		[xmax, ymin],
+		[xmax, ymax],
+		[xmin, ymax],
+		[xmin, ymin],
+	]
+
+
 def _bbox_geometry(bbox: dict[str, float]) -> dict[str, Any]:
-	"""Build a GeoJSON polygon covering a named bbox."""
+	"""Build a GeoJSON geometry covering a named bbox.
+
+	A bbox whose west edge is greater than its east edge crosses the
+	antimeridian, as allowed by STAC. It is split into two polygons at 180°.
+	"""
 	xmin = bbox["xmin"]
 	ymin = bbox["ymin"]
 	xmax = bbox["xmax"]
 	ymax = bbox["ymax"]
-	return {
-		"type": "Polygon",
-		"coordinates": [
-			[
-				[xmin, ymin],
-				[xmax, ymin],
-				[xmax, ymax],
-				[xmin, ymax],
-				[xmin, ymin],
-			]
-		],
-	}
+	if _crosses_antimeridian(bbox):
+		return {
+			"type": "MultiPolygon",
+			"coordinates": [
+				[_ring(xmin, ymin, 180.0, ymax)],
+				[_ring(-180.0, ymin, xmax, ymax)],
+			],
+		}
+	return {"type": "Polygon", "coordinates": [_ring(xmin, ymin, xmax, ymax)]}
 
 
-def _is_crs84_bbox(bbox: dict[str, float]) -> bool:
-	"""Return whether a bbox is ordered and fits the CRS84 coordinate bounds."""
-	return (
+def _crosses_antimeridian(bbox: dict[str, float]) -> bool:
+	"""Return whether a CRS84 bbox wraps across 180° longitude."""
+	return bbox["xmin"] > bbox["xmax"]
+
+
+def _crs84_bbox_problem(bbox: dict[str, float]) -> str | None:
+	"""Return why a bbox is not a usable CRS84 bbox, or ``None`` if it is."""
+	if not (
 		-180 <= bbox["xmin"] <= 180
 		and -180 <= bbox["xmax"] <= 180
 		and -90 <= bbox["ymin"] <= 90
 		and -90 <= bbox["ymax"] <= 90
-		and bbox["xmin"] <= bbox["xmax"]
-		and bbox["ymin"] <= bbox["ymax"]
+	):
+		return "bbox is not CRS84"
+	if bbox["ymin"] > bbox["ymax"]:
+		return "bbox south is greater than north"
+	return None
+
+
+def _is_crs84_bbox(bbox: dict[str, float]) -> bool:
+	"""Return whether a bbox fits CRS84 bounds; west > east crosses 180°."""
+	return _crs84_bbox_problem(bbox) is None
+
+
+def _collection_proj_code(collection: dict[str, Any]) -> str | None:
+	"""Return a single projection code declared by the Collection's assets."""
+	assets = collection.get("assets")
+	if not isinstance(assets, dict):
+		return None
+	proj_codes = {
+		asset["proj:code"]
+		for asset in assets.values()
+		if isinstance(asset, dict)
+		and isinstance(asset.get("proj:code"), str)
+		and asset["proj:code"]
+	}
+	if len(proj_codes) == 1:
+		return next(iter(proj_codes))
+	if len(proj_codes) > 1:
+		logger.warning(
+			"Cannot choose a source projection for Collection %s because "
+			"its assets declare multiple proj:code values: %s",
+			collection.get("id"),
+			sorted(proj_codes),
+		)
+	return None
+
+
+def _transform_bbox_to_crs84(
+	bbox: dict[str, float],
+	source_proj_code: str,
+) -> dict[str, float]:
+	"""Transform all bbox corners from a source CRS into CRS84."""
+	transformer = Transformer.from_crs(
+		CRS.from_user_input(source_proj_code),
+		"OGC:CRS84",
+		always_xy=True,
 	)
+	corners = (
+		(bbox["xmin"], bbox["ymin"]),
+		(bbox["xmin"], bbox["ymax"]),
+		(bbox["xmax"], bbox["ymin"]),
+		(bbox["xmax"], bbox["ymax"]),
+	)
+	transformed = tuple(transformer.transform(x, y) for x, y in corners)
+	if not all(
+		math.isfinite(value)
+		for corner in transformed
+		for value in corner
+	):
+		raise ValueError("projection returned non-finite coordinates")
+	longitudes, latitudes = zip(*transformed)
+	return {
+		"xmin": min(longitudes),
+		"ymin": min(latitudes),
+		"xmax": max(longitudes),
+		"ymax": max(latitudes),
+	}
 
 
 def _collection_row(
 	collection: dict[str, Any],
 	location: str | Path,
+	source_proj_code: str | None = None,
 ) -> dict[str, Any] | None:
-	"""Create one Feature row from a Collection, or skip non-CRS84 extents."""
+	"""Create one Feature row from a Collection."""
 	extent = collection.get("extent")
 	if not isinstance(extent, dict):
 		raise ValueError(f"STAC Collection extent must be an object: {location}")
@@ -594,13 +757,52 @@ def _collection_row(
 	if not isinstance(bboxes, list) or not bboxes:
 		raise ValueError(f"STAC Collection bbox is required: {location}")
 	bbox = _bbox_struct(bboxes[0], location)
-	if not _is_crs84_bbox(bbox):
+	problem = _crs84_bbox_problem(bbox)
+	if problem is not None and problem != "bbox is not CRS84":
 		logger.warning(
-			"Skipping Collection row %s because its bbox is not CRS84: %s",
+			"Skipping Collection row %s because its %s: %s",
 			collection["id"],
+			problem,
 			list(bbox.values()),
 		)
 		return None
+	if problem is not None:
+		proj_code = source_proj_code or _collection_proj_code(collection)
+		if proj_code is not None:
+			try:
+				transformed_bbox = _transform_bbox_to_crs84(bbox, proj_code)
+			except (CRSError, ProjError, ValueError) as error:
+				logger.warning(
+					"Skipping Collection row %s because its bbox could not "
+					"be transformed from %s to CRS84: %s",
+					collection["id"],
+					proj_code,
+					error,
+				)
+				return None
+			else:
+				if _is_crs84_bbox(transformed_bbox):
+					logger.info(
+						"Transformed Collection row %s bbox from %s to CRS84",
+						collection["id"],
+						proj_code,
+					)
+					bbox = transformed_bbox
+				else:
+					logger.warning(
+						"Skipping Collection row %s because its transformed "
+						"bbox is not CRS84: %s",
+						collection["id"],
+						list(transformed_bbox.values()),
+					)
+					return None
+		else:
+			logger.warning(
+				"Skipping Collection row %s because its bbox is not CRS84: %s",
+				collection["id"],
+				list(bbox.values()),
+			)
+			return None
 	temporal = extent.get("temporal")
 	interval = (
 		temporal.get("interval", [[]])[0]
@@ -657,10 +859,12 @@ def _item_row(
 	if not isinstance(item_id, str) or not item_id:
 		raise ValueError(f"STAC Item id must be a non-empty string: {location}")
 	bbox = _bbox_struct(item.get("bbox"), location)
-	if not _is_crs84_bbox(bbox):
+	problem = _crs84_bbox_problem(bbox)
+	if problem is not None:
 		logger.warning(
-			"Skipping Item row %s because its bbox is not CRS84: %s",
+			"Skipping Item row %s because its %s: %s",
 			item_id,
+			problem,
 			list(bbox.values()),
 		)
 		return None
@@ -702,36 +906,36 @@ def _inherited_collection_properties(
 	}
 
 
-def _read_item_independently(
-	location: str | Path,
-	inherited_properties: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any] | None]:
-	"""Load and convert one Item using a worker-owned connection."""
-	item = _load_document_independently(location)
-	return item, _item_row(item, location, inherited_properties)
-
-
 def _rows_for_depth(
 	collections: dict[str, dict[str, Any]],
 	collection_locations: dict[str, str | Path],
 	catalog_depth: str,
-	connection: duckdb.DuckDBPyConnection,
-	workers: int,
+	loader: _DocumentLoader,
 	inherit_collection_fields: bool,
-) -> list[dict[str, Any]]:
-	"""Build output rows at Collection depth or by following Item links."""
+	source_proj_code: str | None,
+) -> tuple[list[dict[str, Any]], int]:
+	"""Build output rows at Collection depth or by following Item links.
+
+	Returns the rows and the number of documents skipped because their bbox
+	could not be written as CRS84 geometry.
+	"""
+	skipped = 0
+	rows: list[dict[str, Any]] = []
 	if catalog_depth == "collection":
-		rows: list[dict[str, Any]] = []
 		for collection_id, collection in collections.items():
 			row = _collection_row(
 				collection,
 				collection_locations[collection_id],
+				source_proj_code,
 			)
-			if row is not None:
+			if row is None:
+				skipped += 1
+			else:
 				rows.append(row)
-		return rows
+		return rows, skipped
 
-	item_sources: list[tuple[str | Path, dict[str, Any]]] = []
+	item_locations: list[str | Path] = []
+	item_inherited: list[dict[str, Any]] = []
 	for collection_id, collection in collections.items():
 		location = collection_locations[collection_id]
 		inherited_properties = (
@@ -751,56 +955,70 @@ def _rows_for_depth(
 			collection_id,
 			len(collection_item_locations),
 		)
-		item_sources.extend(
-			(item_location, inherited_properties)
-			for item_location in collection_item_locations
+		item_locations.extend(collection_item_locations)
+		item_inherited.extend(
+			inherited_properties for _ in collection_item_locations
 		)
 
-	rows: list[dict[str, Any]] = []
-	if workers == 1 or len(item_sources) < 2:
-		for item_location, inherited_properties in item_sources:
-			try:
-				item = _load_document(item_location, connection)
-			except duckdb.HTTPException as error:
-				logger.warning(
-					"Skipping inaccessible STAC Item %s: %s",
-					item_location,
-					error,
-				)
-				continue
-			row = _item_row(item, item_location, inherited_properties)
-			if row is not None:
-				rows.append(row)
-				logger.info("Added Item %s from %s", item["id"], item_location)
-		return rows
-
-	with ThreadPoolExecutor(max_workers=workers) as executor:
-		futures = [
-			executor.submit(
-				_read_item_independently,
+	items = loader.map(_load_document, item_locations)
+	for item_location, inherited_properties, item in zip(
+		item_locations,
+		item_inherited,
+		items,
+		strict=True,
+	):
+		if isinstance(item, duckdb.IOException):
+			logger.warning(
+				"Skipping inaccessible STAC Item %s: %s",
 				item_location,
-				inherited_properties,
+				item,
 			)
-			for item_location, inherited_properties in item_sources
-		]
-		for (item_location, _), future in zip(
-			item_sources,
-			futures,
-			strict=True,
-		):
-			try:
-				item, row = future.result()
-			except duckdb.HTTPException as error:
-				logger.warning(
-					"Skipping inaccessible STAC Item %s: %s",
-					item_location,
-					error,
-				)
-				continue
-			if row is not None:
-				rows.append(row)
-				logger.info("Added Item %s from %s", item["id"], item_location)
-	return rows
+			continue
+		row = _item_row(item, item_location, inherited_properties)
+		if row is None:
+			skipped += 1
+		else:
+			rows.append(row)
+			logger.info("Added Item %s from %s", item["id"], item_location)
+	return rows, skipped
+
+
+def _collection_metadata(collection: dict[str, Any]) -> dict[str, Any]:
+	"""Return a Collection for file metadata without its ``rel=item`` links.
+
+	Imagery Collections can link to tens of thousands of Items. Those links
+	are already represented by the Item rows, and keeping them would make the
+	Parquet footer, which every reader loads, many megabytes in size.
+	"""
+	links = collection.get("links")
+	if not isinstance(links, list):
+		return collection
+	metadata = dict(collection)
+	metadata["links"] = [
+		link
+		for link in links
+		if not (isinstance(link, dict) and link.get("rel") == "item")
+	]
+	return metadata
+
+
+def _log_duplicate_item_ids(rows: list[dict[str, Any]]) -> None:
+	"""Report Item ids that do not identify a single row on their own."""
+	pair_counts = Counter((row.get("collection"), row["id"]) for row in rows)
+	duplicate_pairs = sum(1 for count in pair_counts.values() if count > 1)
+	if duplicate_pairs:
+		logger.warning(
+			"%d (collection, id) pair(s) occur in more than one row",
+			duplicate_pairs,
+		)
+	id_counts = Counter(row["id"] for row in rows)
+	shared_ids = sum(1 for count in id_counts.values() if count > 1)
+	if shared_ids:
+		logger.info(
+			"%d Item id(s) are used by more than one Collection; identify "
+			"rows by (collection, id), not id alone",
+			shared_ids,
+		)
 
 
 def _sql_string(value: str) -> str:
@@ -848,6 +1066,7 @@ def create_stac_geoparquet(
 	href_match: str | Sequence[str] | None = None,
 	href_exclude: str | Sequence[str] | None = None,
 	inherit_collection_fields: bool = False,
+	source_proj_code: str | None = None,
 ) -> Path:
 	"""Write STAC Collection-derived or linked Item rows to GeoParquet.
 
@@ -871,6 +1090,9 @@ def create_stac_geoparquet(
 		inherit_collection_fields: At Item depth, copy namespaced Collection
 			fields plus ``gsd``, ``created``, and ``updated`` into each row.
 			Item properties take precedence.
+		source_proj_code: Optional CRS for non-CRS84 Collection bboxes. When
+			omitted, a single ``proj:code`` declared by the Collection's
+			assets is used when available.
 
 	Returns:
 		The destination path as a ``Path``.
@@ -886,6 +1108,8 @@ def create_stac_geoparquet(
 		)
 	if workers < 1:
 		raise ValueError("workers must be at least 1")
+	if source_proj_code is not None:
+		CRS.from_user_input(source_proj_code)
 	href_matches = _href_terms(href_match, "href_match")
 	href_excludes = _href_terms(href_exclude, "href_exclude")
 	output = Path(output_path)
@@ -910,18 +1134,9 @@ def create_stac_geoparquet(
 		file_handler.close()
 		raise FileExistsError(message)
 	if output.exists():
-		logger.info("Deleting existing output: %s", output)
-		try:
-			output.unlink()
-		except PermissionError:
-			message = (
-				f"Cannot overwrite output because it is in use: {output}. "
-				"Close the application using the file and try again."
-			)
-			logger.error(message)
-			logger.removeHandler(file_handler)
-			file_handler.close()
-			raise PermissionError(message) from None
+		# The existing file is only replaced once the new output has been
+		# written, so a failed run leaves the previous output intact.
+		logger.info("Existing output will be replaced: %s", output)
 	temporary_output = output.with_name(f".{output.name}.tmp")
 	rows_path = output.with_name(f".{output.name}.rows.json")
 	if temporary_output.exists():
@@ -930,6 +1145,7 @@ def create_stac_geoparquet(
 		rows_path.unlink()
 
 	connection = duckdb.connect()
+	loader = _DocumentLoader(connection, workers)
 	try:
 		logger.info("Reading STAC source: %s", source_location)
 		if _is_http_url(str(source_location)):
@@ -961,9 +1177,8 @@ def create_stac_geoparquet(
 			collections, collection_locations = _collections_from_catalog(
 				document,
 				source_location,
-				connection,
+				loader,
 				recursive=recursive_catalogs,
-				workers=workers,
 				href_matches=href_matches,
 				href_excludes=href_excludes,
 			)
@@ -975,27 +1190,43 @@ def create_stac_geoparquet(
 		stac_metadata_json = json.dumps(
 			{
 				"version": STAC_GEOPARQUET_VERSION,
-				"collections": collections,
+				"collections": {
+					collection_id: _collection_metadata(collection)
+					for collection_id, collection in collections.items()
+				},
 			},
 			ensure_ascii=False,
-			separators=(",", ":"),
-		)
-		geo_metadata_json = json.dumps(
-			GEOPARQUET_METADATA,
 			separators=(",", ":"),
 		)
 		logger.info(
 			"Creating rows at catalog depth '%s'",
 			catalog_depth,
 		)
-		rows = _rows_for_depth(
+		rows, skipped_rows = _rows_for_depth(
 			collections,
 			collection_locations,
 			catalog_depth,
-			connection,
-			workers,
+			loader,
 			inherit_collection_fields,
+			source_proj_code,
 		)
+		if skipped_rows:
+			hint = (
+				" Collections with projected bboxes (for example NZTM "
+				"metres) can be kept with --source-proj-code EPSG:2193."
+				if catalog_depth == "collection" and source_proj_code is None
+				else ""
+			)
+			logger.warning(
+				"Skipped %d %s row(s) whose bbox could not be written as "
+				"CRS84 geometry; see %s for each one.%s",
+				skipped_rows,
+				"Collection" if catalog_depth == "collection" else "Item",
+				log_path,
+				hint,
+			)
+		if catalog_depth == "item":
+			_log_duplicate_item_ids(rows)
 		logger.info(
 			"Writing %d row(s) from %d Collection(s) to %s",
 			len(rows),
@@ -1064,19 +1295,27 @@ def create_stac_geoparquet(
 				FORMAT PARQUET,
 				COMPRESSION ZSTD,
 				KV_METADATA {{
-					'geo': {_sql_string(geo_metadata_json)},
 					'stac-geoparquet': {_sql_string(stac_metadata_json)}
 				}}
 			)
 			"""
 		)
-		temporary_output.replace(output)
+		try:
+			temporary_output.replace(output)
+		except PermissionError:
+			message = (
+				f"Cannot overwrite output because it is in use: {output}. "
+				"Close the application using the file and try again."
+			)
+			logger.error(message)
+			raise PermissionError(message) from None
 		logger.info(
 			"Created STAC GeoParquet with %d row(s): %s",
 			len(rows),
 			output,
 		)
 	finally:
+		loader.close()
 		connection.close()
 		if temporary_output.exists():
 			temporary_output.unlink()
@@ -1116,6 +1355,14 @@ def parse_arguments() -> argparse.Namespace:
 		"--overwrite",
 		action="store_true",
 		help="Delete and replace the output file if it already exists.",
+	)
+	parser.add_argument(
+		"--source-proj-code",
+		metavar="CRS",
+		help=(
+			"CRS for non-CRS84 Collection bboxes, such as EPSG:2193. "
+			"When omitted, use a single asset proj:code when available."
+		),
 	)
 	parser.add_argument(
 		"--catalog-depth",
@@ -1188,6 +1435,7 @@ def main() -> None:
 			href_match=arguments.href_match,
 			href_exclude=arguments.href_exclude,
 			inherit_collection_fields=arguments.inherit_collection_fields,
+			source_proj_code=arguments.source_proj_code,
 		)
 	except (FileExistsError, PermissionError):
 		raise SystemExit(1) from None

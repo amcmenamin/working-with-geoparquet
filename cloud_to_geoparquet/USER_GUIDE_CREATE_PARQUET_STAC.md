@@ -77,6 +77,7 @@ child stops the run with a clear error.
 
 ```text
 run_create_stac source output [--overwrite]
+                              [--source-proj-code CRS]
                               [--catalog-depth {collection,item}]
                               [--recursive-catalogs]
                               [--href-match TEXT]...
@@ -89,7 +90,8 @@ run_create_stac source output [--overwrite]
 | --- | --- |
 | `source` | Local path or HTTP(S) URL of a `collection.json` or `catalog.json`. |
 | `output` | Destination `.parquet` path. Parent folders are created if needed. |
-| `--overwrite` | Delete and replace the output if it already exists. Without it, an existing file is kept and the command exits with an error. |
+| `--overwrite` | Replace the output if it already exists. The previous file is kept until the new one is complete. Without it, an existing file is kept and the command exits with an error. |
+| `--source-proj-code CRS` | CRS for non-CRS84 Collection bboxes, such as `EPSG:2193`. When omitted, a single asset `proj:code` is used when available. |
 | `--catalog-depth collection` | Default. Write one row per Collection, using the Collection's `assets`. |
 | `--catalog-depth item` | Follow each Collection's `rel=item` links and write one row per Item, using the Item's `assets`. |
 | `--recursive-catalogs` | Follow child Catalog links at every level, processing each Catalog's Collections before its child Catalogs. |
@@ -97,6 +99,11 @@ run_create_stac source output [--overwrite]
 | `--href-exclude TEXT` | Reject starting Catalog child hrefs containing `TEXT`. Repeat the option to reject hrefs matching any excluded term. |
 | `--inherit-collection-fields` | At Item depth, copy namespaced Collection fields plus `gsd`, `created`, and `updated` into every Item row. Item properties take precedence. |
 | `--workers N` | Load independent Collection and Item JSON documents with up to `N` workers. Default: `1` (serial). |
+
+When a Collection bbox is outside CRS84, the converter uses a single
+`proj:code` declared by its assets to transform the bbox into CRS84. Use
+`--source-proj-code` when the source metadata is missing or incorrect, for
+example `--source-proj-code EPSG:2193` for an NZTM2000 bbox.
 
 ## How Catalogs Are Traversed
 
@@ -332,10 +339,12 @@ uv run python -m src.run_create_stac `
   --overwrite
 ```
 
-Each worker owns its DuckDB connection. Loaded documents are merged in their
-original link order, preserving deterministic output and duplicate Collection
-checks. The default is `--workers 1`. Start with `4` or `8`; larger values may
-cause HTTP throttling or place unnecessary load on the remote service.
+Each worker thread keeps one DuckDB connection for the whole run, and sibling
+child Catalogs are loaded in parallel during recursive traversal. Loaded
+documents are merged in their original link order, preserving deterministic
+output and duplicate Collection checks. The default is `--workers 1`. Start
+with `4` or `8`; larger values may cause HTTP throttling or place unnecessary
+load on the remote service.
 
 ## Worked Examples
 
@@ -453,11 +462,18 @@ The Parquet file carries two key-value metadata entries:
 
 | Key | Contents |
 | --- | --- |
-| `geo` | GeoParquet 1.1.0 metadata. `geometry` is the primary WKB column. |
-| `stac-geoparquet` | `version` (1.1.0) and a `collections` object holding the full JSON of every discovered Collection, keyed by Collection id. |
+| `geo` | GeoParquet metadata, written by DuckDB. `geometry` is the primary WKB column. |
+| `stac-geoparquet` | `version` (1.1.0) and a `collections` object holding the JSON of every discovered Collection, keyed by Collection id. |
 
-The full Collection JSON is kept in metadata even when a Collection's row is
-skipped (see below), so no Collection information is lost.
+The Collection JSON is kept in metadata even when a Collection's row is
+skipped (see below), so no Collection information is lost. Its `rel=item`
+links are left out, because at item depth each Item is already a row; this
+keeps the metadata small for Collections with thousands of Items.
+
+Each row's geometry is a Polygon built from its bbox. A bbox whose west edge is
+greater than its east edge crosses the antimeridian (180°), as STAC allows. It
+is written as a MultiPolygon split at 180°, so it does not wrap the wrong way
+around the globe.
 
 The file is written to a temporary name first and moved into place only when
 complete, so an interrupted run never leaves a half-written output.
@@ -510,8 +526,20 @@ Item. Run `DESCRIBE SELECT * FROM '<file>.parquet'` to see them.
 
 ### DuckDB SQL Example - STAC Catalog
 
-Open the catalog database with DuckDB, then query the
-`nz_imagery_rgbnir` view:
+To query STAC GeoParquet files by view name, first catalog the folder that
+holds them with the extractor's `--catalog-folder` option (see
+[USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md#option-3-catalog-an-existing-local-folder)):
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --catalog-folder stac_examples
+```
+
+This creates `stac_examples\catalog.duckdb`, with one view per file. For
+example, `nz_imagery_rgbnir.parquet` becomes the `nz_imagery_rgbnir` view.
+
+Open the catalog database with DuckDB (`duckdb stac_examples\catalog.duckdb`),
+then query the `nz_imagery_rgbnir` view:
 
 ```sql
 DESC nz_imagery_rgbnir;
@@ -570,9 +598,11 @@ source is wrong.
 
 | Situation | Behaviour |
 | --- | --- |
-| A Catalog, Collection or Item URL returns an HTTP error | That document is skipped. |
+| A network error or an HTTP 408, 429 or 5xx response | The request is retried twice, then the document is skipped. |
+| A Catalog, Collection or Item URL returns another HTTP error (such as 403 or 404) | That document is skipped. |
 | A Catalog has already been visited | It is not visited again. |
-| A Collection or Item bbox is outside CRS84 bounds (longitude -180..180, latitude -90..90) | No row is written for it. Collection JSON stays in the `stac-geoparquet` metadata. |
+| A Collection or Item bbox is outside CRS84 bounds (longitude -180..180, latitude -90..90), or its south is greater than its north | No row is written for it. A total is printed at the end of the run. For NZTM bboxes, rerun with `--source-proj-code EPSG:2193`. |
+| Item ids are shared by more than one Collection | Reported as a count. Identify rows by `(collection, id)`. |
 
 **Stops the run with an error:**
 
@@ -606,6 +636,7 @@ output = create_stac_geoparquet(
     recursive_catalogs=False,
     workers=8,
     href_match="nz_topo50_carto_text",
+    source_proj_code=None,  # or "EPSG:2193" for a projected source bbox
 )
 print(output)
 ```
@@ -630,6 +661,6 @@ Example Catalogs used in this guide:
 
 Related documentation:
 
-- [README.md](README.md#create-stac-geoparquet): STAC GeoParquet summary
+- [README.md](README.md): project overview, setup and tests
 - [USER_GUIDE.md](USER_GUIDE.md): GeoParquet layer extractor
-- [CATALOG_OPTIONS.md](CATALOG_OPTIONS.md): DuckDB catalog options
+- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): DuckDB catalog options

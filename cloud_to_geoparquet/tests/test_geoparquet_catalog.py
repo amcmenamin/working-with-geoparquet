@@ -147,6 +147,16 @@ def test_remote_select_query_keeps_bbox_and_attribute_filters() -> None:
 	assert "class = 'primary'" in select_query
 
 
+def test_layer_can_use_direct_parquet_url() -> None:
+	layer = GeoParquetLayer(
+		"",
+		"roads",
+		parquet_url="https://example.test/catalog-selected.parquet",
+	)
+
+	assert layer.parquet_url == "https://example.test/catalog-selected.parquet"
+
+
 def test_catalog_adds_extent_name_to_existing_metadata_table(
 	tmp_path: Path,
 ) -> None:

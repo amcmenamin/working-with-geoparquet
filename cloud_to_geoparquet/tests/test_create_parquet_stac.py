@@ -1,8 +1,10 @@
 import json
+import time
 from pathlib import Path
 
 import duckdb
 import pytest
+from pyproj import Transformer
 
 import src.create_parquet_stac as stac_module
 from src.create_parquet_stac import create_stac_geoparquet
@@ -120,6 +122,65 @@ def test_creates_collection_row_with_collection_metadata(
 	}
 
 
+def test_transforms_non_crs84_collection_bbox_using_asset_proj_code(
+	tmp_path: Path,
+) -> None:
+	collection_path = tmp_path / "collection.json"
+	collection = _write_collection(collection_path)
+	transformer = Transformer.from_crs(
+		"OGC:CRS84",
+		"EPSG:2193",
+		always_xy=True,
+	)
+	xmin, ymin = transformer.transform(174.0, -37.0)
+	xmax, ymax = transformer.transform(175.0, -36.0)
+	collection["extent"] = {
+		"spatial": {"bbox": [[xmin, ymin, xmax, ymax]]},
+		"temporal": {"interval": [["2026-01-01T00:00:00Z", None]]},
+	}
+	collection["assets"]["parquet"]["proj:code"] = "EPSG:2193"  # type: ignore[index]
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+
+	result = stac_module._collection_row(collection, collection_path)
+
+	assert result is not None
+	assert result["bbox"]["xmin"] < 174.0
+	assert result["bbox"]["ymin"] <= -37.0 + 1e-12
+	assert result["bbox"]["xmax"] > 175.0
+	assert result["bbox"]["ymax"] > -36.0
+
+
+def test_transforms_non_crs84_collection_bbox_using_explicit_proj_code(
+	tmp_path: Path,
+) -> None:
+	collection_path = tmp_path / "collection.json"
+	collection = _write_collection(collection_path)
+	transformer = Transformer.from_crs(
+		"OGC:CRS84",
+		"EPSG:2193",
+		always_xy=True,
+	)
+	xmin, ymin = transformer.transform(174.0, -37.0)
+	xmax, ymax = transformer.transform(175.0, -36.0)
+	collection["extent"] = {
+		"spatial": {"bbox": [[xmin, ymin, xmax, ymax]]},
+		"temporal": {"interval": [["2026-01-01T00:00:00Z", None]]},
+	}
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+
+	result = stac_module._collection_row(
+		collection,
+		collection_path,
+		source_proj_code="EPSG:2193",
+	)
+
+	assert result is not None
+	assert result["bbox"]["xmin"] < 174.0
+	assert result["bbox"]["ymin"] <= -37.0 + 1e-12
+	assert result["bbox"]["xmax"] > 175.0
+	assert result["bbox"]["ymax"] > -36.0
+
+
 def test_flattens_namespaced_collection_attributes(
 	tmp_path: Path,
 ) -> None:
@@ -196,7 +257,7 @@ def test_overwrite_deletes_and_replaces_existing_output(
 			"SELECT count(*) FROM read_parquet(?)",
 			[str(output_path)],
 		).fetchone() == (1,)
-	assert "Deleting existing output" in output_path.with_suffix(
+	assert "Existing output will be replaced" in output_path.with_suffix(
 		".log"
 	).read_text(encoding="utf-8")
 
@@ -209,14 +270,14 @@ def test_reports_locked_output_without_traceback_details(
 	output_path = tmp_path / "items.parquet"
 	_write_collection(collection_path)
 	output_path.write_bytes(b"existing")
-	original_unlink = Path.unlink
+	original_replace = Path.replace
 
-	def unlink(path: Path, *args: object, **kwargs: object) -> None:
-		if path == output_path:
-			raise PermissionError(32, "file is being used", str(path))
-		original_unlink(path, *args, **kwargs)
+	def replace(path: Path, target: Path) -> Path:
+		if Path(target) == output_path:
+			raise PermissionError(32, "file is being used", str(target))
+		return original_replace(path, target)
 
-	monkeypatch.setattr(Path, "unlink", unlink)
+	monkeypatch.setattr(Path, "replace", replace)
 
 	with pytest.raises(
 		PermissionError,
@@ -640,6 +701,8 @@ def test_parse_arguments_accepts_href_match(
 			"--href-exclude",
 			"rgbnir",
 			"--inherit-collection-fields",
+			"--source-proj-code",
+			"EPSG:2193",
 		],
 	)
 
@@ -648,6 +711,7 @@ def test_parse_arguments_accepts_href_match(
 	assert arguments.href_match == ["west-coast", "2002"]
 	assert arguments.href_exclude == ["rgbnir"]
 	assert arguments.inherit_collection_fields is True
+	assert arguments.source_proj_code == "EPSG:2193"
 
 
 def test_item_depth_follows_item_links_and_flattens_properties(
@@ -831,3 +895,333 @@ def test_skips_inaccessible_remote_layer_catalog(
 
 	assert output_path.is_file()
 	assert "Skipping inaccessible STAC layer Catalog" in caplog.text
+
+
+def test_output_has_exactly_one_geo_metadata_key(tmp_path: Path) -> None:
+	collection_path = tmp_path / "collection.json"
+	output_path = tmp_path / "items.parquet"
+	_write_collection(collection_path)
+
+	create_stac_geoparquet(collection_path, output_path)
+
+	with duckdb.connect() as connection:
+		keys = [
+			bytes(key)
+			for (key,) in connection.execute(
+				"SELECT key FROM parquet_kv_metadata(?)",
+				[str(output_path)],
+			).fetchall()
+		]
+	assert keys.count(b"geo") == 1
+	assert keys.count(b"stac-geoparquet") == 1
+
+
+def test_failed_overwrite_keeps_previous_output(tmp_path: Path) -> None:
+	collection_path = tmp_path / "collection.json"
+	output_path = tmp_path / "items.parquet"
+	output_path.write_bytes(b"previous good output")
+	collection_path.write_text(
+		json.dumps({"type": "Collection", "id": "broken", "links": []}),
+		encoding="utf-8",
+	)
+
+	with pytest.raises(ValueError, match="extent"):
+		create_stac_geoparquet(collection_path, output_path, overwrite=True)
+
+	assert output_path.read_bytes() == b"previous good output"
+	assert not any(path.name.startswith(".items") for path in tmp_path.iterdir())
+
+
+def test_keeps_collection_bbox_crossing_antimeridian(tmp_path: Path) -> None:
+	collection_path = tmp_path / "collection.json"
+	collection = _write_collection(collection_path)
+	collection["extent"]["spatial"]["bbox"] = [[166.0, -48.0, -176.0, -34.0]]
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(collection_path, output_path)
+
+	with duckdb.connect() as connection:
+		connection.execute("LOAD spatial")
+		assert connection.execute(
+			"""
+			SELECT bbox.xmin, bbox.xmax, ST_GeometryType(geometry)::VARCHAR,
+				ST_Contains(geometry, ST_Point(178.0, -40.0)),
+				ST_Contains(geometry, ST_Point(-176.5, -44.0)),
+				ST_Contains(geometry, ST_Point(0.0, -40.0))
+			FROM read_parquet(?)
+			""",
+			[str(output_path)],
+		).fetchone() == (166.0, -176.0, "MULTIPOLYGON", True, True, False)
+
+
+def test_skips_swapped_bbox_with_reason_and_summary(
+	tmp_path: Path,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	collection_path = tmp_path / "collection.json"
+	collection = _write_collection(collection_path)
+	collection["extent"]["spatial"]["bbox"] = [[176.0, -43.6, 176.5, -44.4]]
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(collection_path, output_path)
+
+	assert (
+		"Skipping Collection row airports because its bbox south is greater "
+		"than north"
+	) in caplog.text
+	assert "Skipped 1 Collection row(s)" in caplog.text
+	assert "--source-proj-code EPSG:2193" in caplog.text
+
+
+def _write_item_collection(
+	folder: Path,
+	collection_id: str,
+	item_ids: tuple[str, ...],
+) -> Path:
+	"""Write a Collection in *folder* that links to one Item per id."""
+	folder.mkdir(parents=True, exist_ok=True)
+	collection_path = folder / "collection.json"
+	collection = _write_collection(collection_path, collection_id)
+	collection["links"] = [
+		{"rel": "self", "href": "./collection.json"},
+		*(
+			{"rel": "item", "href": f"./{item_id}.json"}
+			for item_id in item_ids
+		),
+	]
+	collection_path.write_text(json.dumps(collection), encoding="utf-8")
+	for item_id in item_ids:
+		(folder / f"{item_id}.json").write_text(
+			json.dumps(
+				{
+					"type": "Feature",
+					"stac_version": "1.0.0",
+					"id": item_id,
+					"collection": collection_id,
+					"geometry": {"type": "Point", "coordinates": [175.0, -41.0]},
+					"bbox": [175.0, -41.0, 175.0, -41.0],
+					"properties": {"datetime": "2026-01-01T00:00:00Z"},
+					"links": [],
+					"assets": {"data": {"href": f"./{item_id}.tif"}},
+				}
+			),
+			encoding="utf-8",
+		)
+	return collection_path
+
+
+def _write_catalog(path: Path, child_hrefs: tuple[str, ...]) -> None:
+	path.parent.mkdir(parents=True, exist_ok=True)
+	path.write_text(
+		json.dumps(
+			{
+				"type": "Catalog",
+				"id": path.parent.name or "root",
+				"links": [{"rel": "child", "href": href} for href in child_hrefs],
+			}
+		),
+		encoding="utf-8",
+	)
+
+
+def test_reports_item_ids_shared_between_collections(
+	tmp_path: Path,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	_write_item_collection(tmp_path / "a", "survey-a", ("BA31", "BA32"))
+	_write_item_collection(tmp_path / "b", "survey-b", ("BA31",))
+	_write_catalog(
+		tmp_path / "catalog.json",
+		("./a/collection.json", "./b/collection.json"),
+	)
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(
+		tmp_path / "catalog.json",
+		output_path,
+		catalog_depth="item",
+	)
+
+	assert "1 Item id(s) are used by more than one Collection" in caplog.text
+	assert "occur in more than one row" not in caplog.text
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT collection, id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [
+			("survey-a", "BA31"),
+			("survey-a", "BA32"),
+			("survey-b", "BA31"),
+		]
+
+
+def test_collection_metadata_omits_item_links(tmp_path: Path) -> None:
+	collection_path = _write_item_collection(
+		tmp_path / "survey",
+		"survey",
+		("tile-1", "tile-2"),
+	)
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(collection_path, output_path, catalog_depth="item")
+
+	with duckdb.connect() as connection:
+		metadata = _metadata(connection, output_path)
+	links = json.loads(metadata["stac-geoparquet"])["collections"]["survey"][
+		"links"
+	]
+	assert links == [{"rel": "self", "href": "./collection.json"}]
+
+
+def test_parallel_recursive_traversal_matches_serial_order(
+	tmp_path: Path,
+) -> None:
+	_write_catalog(
+		tmp_path / "catalog.json",
+		("./b/catalog.json", "./a/catalog.json"),
+	)
+	for layer in ("a", "b"):
+		_write_catalog(
+			tmp_path / layer / "catalog.json",
+			("./old/catalog.json", "./latest/collection.json"),
+		)
+		_write_collection(
+			_mkdir(tmp_path / layer / "latest") / "collection.json",
+			f"{layer}-latest",
+		)
+		_write_catalog(
+			tmp_path / layer / "old" / "catalog.json",
+			("./v1/collection.json", "./v2/collection.json"),
+		)
+		for version in ("v1", "v2"):
+			_write_collection(
+				_mkdir(tmp_path / layer / "old" / version) / "collection.json",
+				f"{layer}-{version}",
+			)
+
+	def ids(workers: int) -> list[str]:
+		output_path = tmp_path / f"out-{workers}.parquet"
+		create_stac_geoparquet(
+			tmp_path / "catalog.json",
+			output_path,
+			recursive_catalogs=True,
+			workers=workers,
+		)
+		with duckdb.connect() as connection:
+			return [
+				row[0]
+				for row in connection.execute(
+					"SELECT id FROM read_parquet(?)",
+					[str(output_path)],
+				).fetchall()
+			]
+
+	expected = ["b-latest", "b-v1", "b-v2", "a-latest", "a-v1", "a-v2"]
+	assert ids(1) == expected
+	assert ids(4) == expected
+
+
+def _mkdir(path: Path) -> Path:
+	path.mkdir(parents=True, exist_ok=True)
+	return path
+
+
+def test_loader_reuses_one_connection_per_worker_thread() -> None:
+	seen: list[int] = []
+
+	def record(location: str | Path, connection: duckdb.DuckDBPyConnection) -> str:
+		seen.append(id(connection))
+		return str(location)
+
+	with duckdb.connect() as connection:
+		loader = stac_module._DocumentLoader(connection, workers=2)
+		try:
+			locations = [f"doc-{index}" for index in range(20)]
+			assert loader.map(record, locations) == locations
+		finally:
+			loader.close()
+
+	assert 1 <= len(set(seen)) <= 2
+
+
+def test_loader_retries_network_errors(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(stac_module, "RETRY_DELAYS", (0.0, 0.0))
+	attempts: dict[str, int] = {}
+
+	def flaky(location: str | Path, connection: duckdb.DuckDBPyConnection) -> str:
+		attempts[str(location)] = attempts.get(str(location), 0) + 1
+		if location == "timeout" and attempts["timeout"] < 3:
+			raise duckdb.IOException("Could not resolve hostname")
+		if location == "missing":
+			raise duckdb.HTTPException("HTTP 404 Not Found")
+		if location == "down":
+			raise duckdb.HTTPException("HTTP 503 Service Unavailable")
+		return f"ok {location}"
+
+	with duckdb.connect() as connection:
+		loader = stac_module._DocumentLoader(connection, workers=1)
+		results = loader.map(flaky, ["timeout", "missing", "down"])
+
+	assert results[0] == "ok timeout"
+	assert isinstance(results[1], duckdb.HTTPException)
+	assert isinstance(results[2], duckdb.HTTPException)
+	assert attempts == {"timeout": 3, "missing": 1, "down": 3}
+
+
+def test_loader_raises_and_cancels_on_non_network_error() -> None:
+	started: list[str] = []
+
+	def load(location: str | Path, connection: duckdb.DuckDBPyConnection) -> str:
+		started.append(str(location))
+		if location == "doc-0":
+			raise ValueError("malformed STAC document")
+		time.sleep(0.01)
+		return str(location)
+
+	with duckdb.connect() as connection:
+		loader = stac_module._DocumentLoader(connection, workers=2)
+		try:
+			with pytest.raises(ValueError, match="malformed"):
+				loader.map(load, [f"doc-{index}" for index in range(500)])
+		finally:
+			loader.close()
+
+	assert len(started) < 500
+
+
+def test_skips_item_after_network_error(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	monkeypatch.setattr(stac_module, "RETRY_DELAYS", (0.0,))
+	collection_path = _write_item_collection(
+		tmp_path / "survey",
+		"survey",
+		("tile-1", "tile-2"),
+	)
+	original_load_document = stac_module._load_document
+
+	def load_document(
+		location: str | Path,
+		connection: duckdb.DuckDBPyConnection,
+	) -> dict[str, object]:
+		if str(location).endswith("tile-1.json"):
+			raise duckdb.IOException("Connection reset by peer")
+		return original_load_document(location, connection)
+
+	monkeypatch.setattr(stac_module, "_load_document", load_document)
+	output_path = tmp_path / "items.parquet"
+
+	create_stac_geoparquet(collection_path, output_path, catalog_depth="item")
+
+	assert "Skipping inaccessible STAC Item" in caplog.text
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT id FROM read_parquet(?)",
+			[str(output_path)],
+		).fetchall() == [("tile-2",)]

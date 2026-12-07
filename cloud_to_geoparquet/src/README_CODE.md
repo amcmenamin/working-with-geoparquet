@@ -5,7 +5,7 @@ This folder holds two command-line tools built on [DuckDB](https://duckdb.org/) 
 1. **GeoParquet extractor**: reads remote, cloud-hosted GeoParquet layers (NZ Topo, Overture, OpenStreetMap LayerCake and others) and keeps only the features that fall inside one or more bounding boxes. It writes them to local GeoParquet files or DuckDB tables, and can also record them in a local DuckDB catalog.
 2. **STAC GeoParquet creator**: reads a STAC Collection or Catalog (JSON, from a local path or an HTTP(S) URL) and writes it out as one metadata-only [stac-geoparquet](https://github.com/stac-utils/stac-geoparquet) file.
 
-For command-line usage, see `../USER_GUIDE.md` and `../USER_GUIDE_CREATE_PARQUET_STAC.md`. This document explains how the code is put together.
+For command-line usage, see `../USER_GUIDE.md`, `../USER_GUIDE_CATALOG_OPTIONS.md` and `../USER_GUIDE_CREATE_PARQUET_STAC.md`. This document explains how the code is put together.
 
 ---
 
@@ -19,6 +19,7 @@ For command-line usage, see `../USER_GUIDE.md` and `../USER_GUIDE_CREATE_PARQUET
 | `extract_geoparquet_layer.py` | Queries and exports one remote GeoParquet layer | `GeoParquetLayer` |
 | `geoparquet_catalog.py` | Keeps a DuckDB catalog of views over exports | `GeoParquetCatalog`, `CatalogEntry`, `CatalogExtent` |
 | `run_extract_geoparquet.py` | **CLI entry point** for extraction | `parse_arguments()`, `main()` |
+| `run_extract_stac_geoparquet.py` | **CLI entry point**: extracts the layers listed in a STAC GeoParquet file | `StacLayer`, `load_stac_layers()`, `main()` |
 | `create_parquet_stac.py` | Converts STAC JSON to stac-geoparquet | `create_stac_geoparquet()`, `main()` |
 | `run_create_stac.py` | **CLI entry point** for STAC conversion (adds timing) | `main()` |
 | `config/` | YAML configuration files | see below |
@@ -84,9 +85,9 @@ Key elements:
   The cheap `bbox` comparisons come first, so DuckDB can skip row groups using Parquet statistics. The exact `ST_Intersects` test then runs only on the candidates. When there are several bboxes, their conditions are joined with `OR`.
 - **Attribute filters (`query`)**: `field = value` pairs joined with `AND`. Field names are checked against a simple-identifier regex (`QUERY_FIELD_PATTERN`) to prevent SQL injection.
 - **`query_bboxes()`**: runs the filter and returns the rows to Python. It is used for interactive work and tests.
-- **`build_select_query()`**: builds the same SELECT but writes every parameter into the SQL text as an escaped literal. Exports and catalog views need this because they store or wrap the SQL text, so they cannot use bound `?` parameters.
+- **`build_select_query()`**: builds the SELECT with every value written into the SQL text as a literal (`_sql_literal()`: strings quoted and escaped, booleans as `TRUE`/`FALSE`, finite numbers as-is, anything else rejected; a `None` query value becomes `IS NULL`). Exports and catalog views need SQL text because they store or wrap it, so they cannot use bound `?` parameters. `query_bboxes()` reuses it.
 - **`export_bbox()` / `export_new_zealand()` / `export_bboxes()`**: export the filtered rows and return `(output_path, executed_sql)`.
-  - `parquet` format: runs `COPY (...) TO '<file>' (FORMAT PARQUET, COMPRESSION ZSTD)` and writes `exports/<url_data_path>/<layer><suffix>.parquet`.
+  - `parquet` format: runs `COPY (...) TO '<file>' (FORMAT PARQUET, COMPRESSION ZSTD)` and writes `exports/<url_data_path>/<layer><suffix>.parquet`. The COPY targets a hidden `.<name>.tmp` file that is moved into place with `Path.replace`, so a failed export keeps the previous file. A locked output raises a clear `PermissionError`.
   - `duckdb` format: runs `CREATE TABLE <layer><suffix> AS ...` in the given database. It refuses to overwrite a table that already exists.
 - **`split_geometry_types()`**: splits an exported file into one file per `ST_GeometryType`, named `<stem>_<type>.parquet`. Rows with a null geometry go into a `_null` file.
 
@@ -121,6 +122,26 @@ All writes for one registration happen in a single transaction, and the metadata
   3. Selects extents from `--bbox-name`, `--extent`, `--extent-geopackage`, or the default NZ coverage.
   4. For each layer and extent: builds a `GeoParquetLayer`, then exports it (or only catalogs it), then optionally catalogs it and splits it by geometry type.
   5. Logs the executed SQL to `extract_geoparquet.log` in the export folder.
+- An existing GeoParquet output raises `FileExistsError` unless `--overwrite` is given. `--overwrite` is rejected for the `duckdb` format and `--catalog-only`.
+
+### `run_extract_stac_geoparquet.py` (CLI)
+
+Extracts features from every GeoParquet asset listed in a STAC GeoParquet file (for example one written by `run_create_stac.py`):
+
+```
+run_extract_stac_geoparquet.py (CLI)
+   ├─► load_stac_layers()     SELECT id, title, <href field> FROM read_parquet(catalog) WHERE <where>
+   └─► GeoParquetLayer        one per selected row, with parquet_url = the asset href
+```
+
+- `load_stac_layers()` reads a local file or an HTTPS URL (loading `httpfs` for HTTPS). `--href-field` (default `assets.parquet.href`) must be a dotted identifier path and is quoted part by part. `--where` (default `contains(id, 'latest')`) is inserted as the SQL expression after `WHERE`, and is sandboxed by `_select_catalog_rows()`:
+  - The catalog is copied into a temp table, then `enable_external_access = false` and `lock_configuration = true` are set before the expression runs, so it cannot read files or URLs or turn access back on.
+  - The expression only selects `rowid`s (`_row_id()` rejects anything else). A fixed second query reads the rows for those ids, so a bracket-breaking `UNION` can choose catalog rows but not invent them.
+  - Semicolons are rejected, which blocks a second statement.
+- For an HTTPS catalog, `_check_href()` only accepts `https://` and `s3://` asset hrefs (`REMOTE_HREF_SCHEMES`), so a remote catalog cannot point the tool at local files. Local catalogs may use any href.
+- Each selected row must have an `id`, an `href`, and a `title` that is a safe filename (`OUTPUT_NAME_PATTERN`). Titles must be unique (case-insensitive), because each becomes `<title>.parquet`. Rows come back as frozen `StacLayer` dataclasses.
+- `main()` builds each `GeoParquetLayer` with an empty `url_data_path`, so outputs go straight into the export folder, plus a lowercase subfolder for `--bbox-name` as in `run_extract_geoparquet.py`. With no `--bbox-name` or `--extent` it calls `export_new_zealand()`.
+- Existing outputs raise `FileExistsError` unless `--overwrite` is given. The SQL for each export is logged to `extract_stac_geoparquet.log`.
 
 ---
 
@@ -141,26 +162,27 @@ The public function. Steps:
    - A Collection source is used directly.
    - For a Catalog source, `_collections_from_catalog()` follows `rel=child` links. By default it reads the direct children, plus Collections one level down inside child layer Catalogs. With `recursive_catalogs=True`, `_collect_catalog_recursively()` walks the whole tree: it processes each Catalog's own Collections before its child Catalogs, and keeps a `visited` set so it never reads the same Catalog twice.
    - `href_match` and `href_exclude` filter the starting Catalog's child hrefs (case-insensitive). A child must contain every match term and none of the exclude terms.
-   - A Collection that cannot be reached (`duckdb.HTTPException`) is logged and skipped, so one bad link does not stop the run.
+   - A document that cannot be read (`duckdb.IOException`, which includes `HTTPException`) is logged and skipped, so one bad link does not stop the run. Network errors and HTTP 408, 429 and 5xx responses are retried first, after `RETRY_DELAYS` (1 s, then 3 s).
 3. **Build rows** (`_rows_for_depth`):
-   - `catalog_depth="collection"`: `_collection_row()` creates one Feature per Collection. Its geometry is a polygon built from the first spatial-extent bbox. The datetime comes from `updated`, then `created`, then the start of the temporal interval. Namespaced attributes (keys containing `:`, e.g. `linz:geospatial_category`) become top-level columns.
+   - `catalog_depth="collection"`: `_collection_row()` creates one Feature per Collection. Its geometry is built from the first spatial-extent bbox by `_bbox_geometry()`: a Polygon, or a MultiPolygon split at 180° when west > east (an antimeridian-crossing bbox). The datetime comes from `updated`, then `created`, then the start of the temporal interval. Namespaced attributes (keys containing `:`, e.g. `linz:geospatial_category`) become top-level columns.
    - `catalog_depth="item"`: follows each Collection's `rel=item` links, and `_item_row()` creates one row per Item with its properties as top-level columns. With `inherit_collection_fields=True`, each row also gets the Collection's namespaced fields plus `gsd`, `created` and `updated`; the Item's own properties take precedence.
-   - Rows whose bbox is not CRS84 (i.e. outside ±180/±90) are logged and skipped.
+   - Rows whose bbox is not CRS84 (outside ±180/±90) or has south > north are logged with the specific reason (`_crs84_bbox_problem()`) and skipped; a total is printed at the end. For a bbox that is not CRS84, `source_proj_code` (for example `EPSG:2193`) lets `_collection_row()` transform it first.
    - Relative asset and link `href` values are converted to absolute URLs (`_make_asset_hrefs_absolute`, `_make_link_hrefs_absolute`).
    - If a property has the same name as a reserved top-level field, the function raises an error rather than silently overwriting the value.
 4. **Write Parquet**:
    - Rows go to a temporary newline-delimited JSON file. DuckDB loads it with `read_json_auto(union_by_name = true)`, so rows can have different property sets, and converts the geometry with `ST_GeomFromGeoJSON`.
    - `COPY ... (FORMAT PARQUET, COMPRESSION ZSTD, KV_METADATA {...})` writes two Parquet metadata keys:
-     - `geo`: GeoParquet 1.1 metadata (WKB `geometry` primary column).
-     - `stac-geoparquet`: the version (`1.1.0`) and the full source Collections JSON.
+     - `geo`: written by DuckDB itself when it writes the geometry column (the code does not add it).
+     - `stac-geoparquet`: the version (`1.1.0`) and the source Collections JSON. `_collection_metadata()` drops each Collection's `rel=item` links, because Items are already rows.
    - If there are no rows, it still writes a valid empty file with the expected schema (`_asset_struct_type` builds the asset struct type for it).
    - The output is first written to a hidden `.tmp` file and then renamed into place (`replace`), so a failed run never leaves a half-written output. Temporary files are removed in a `finally` block.
 
 Other behaviour:
 
-- **Overwrite safety**: if the output already exists, the function raises `FileExistsError` unless `overwrite=True`. If the file is locked by another program (common on Windows), it raises a `PermissionError` with a clear message.
+- **Overwrite safety**: if the output already exists, the function raises `FileExistsError` unless `overwrite=True`. With `overwrite=True` the existing file is only replaced once the new one is complete. If it is locked by another program (common on Windows), it raises a `PermissionError` with a clear message and the previous file is kept.
+- **Duplicate Item ids**: `_log_duplicate_item_ids()` logs how many Item ids are shared across Collections (normal; rows are identified by `(collection, id)`) and warns about duplicate `(collection, id)` pairs.
 - **Per-run log**: a `.log` file with the same name as the output is written for every run.
-- **Concurrency**: `workers > 1` loads Collection and Item JSON with a `ThreadPoolExecutor`. Each worker opens its own DuckDB connection (the `*_independently` helpers), and results are merged back in the original link order, so the output is the same for any worker count.
+- **Concurrency**: all JSON loading goes through `_DocumentLoader`. With `workers > 1` it uses a `ThreadPoolExecutor`, and each worker thread keeps one DuckDB connection (with `httpfs` loaded) for the whole run. `loader.map()` loads sibling child Catalogs, layer Catalogs, Collections and Items in parallel and returns results in the original link order, so the output is the same for any worker count. Failed loads come back as `duckdb.IOException` values for the caller to skip; any other error cancels the pending work. `close()` shuts down the pool and its connections.
 
 ### `run_create_stac.py`
 
@@ -170,8 +192,9 @@ A thin wrapper around `create_parquet_stac.main()`. It sets up logging and print
 
 ## Design conventions
 
-- **DuckDB for all I/O**: remote reads (HTTP/S3), spatial SQL, Parquet writing and the catalog database all go through DuckDB. Each method opens its own short-lived connection and runs `INSTALL`/`LOAD spatial` (plus `httpfs` when needed).
-- **Bbox order** is always `(west, south, east, north)` in WGS84 / CRS84, and every entry point checks it.
-- **SQL safety**: values are bound as parameters where possible. Where SQL has to be built as text, string literals are escaped (`'` → `''`), identifiers are quoted (`"` → `""`), and user-supplied field names are checked with a regex.
+- **DuckDB for all I/O**: remote reads (HTTP/S3), spatial SQL, Parquet writing and the catalog database all go through DuckDB. Most methods open their own short-lived connection, close it in a `finally` block, and run `INSTALL`/`LOAD spatial` (plus `httpfs` when needed). The STAC loader is the exception: it keeps one connection per worker thread for the run.
+- **Atomic outputs**: Parquet outputs are written to a temporary file and moved into place with `Path.replace`, so a failed run never leaves a partial file or removes the previous one.
+- **Bbox order** is always `(west, south, east, north)` in WGS84 / CRS84, and every entry point checks it. Only STAC input may have west > east (antimeridian crossing); extraction bboxes may not.
+- **SQL safety**: values are bound as parameters where possible. Where SQL has to be built as text, string literals are escaped (`'` → `''`), identifiers are quoted (`"` → `""`), and user-supplied field names are checked with a regex. The one deliberate exception is `run_extract_stac_geoparquet.py --where`, a user-supplied SQL expression, which runs in a sandboxed connection instead (see above).
 - **Validation**: inputs are checked early and errors name the file or value at fault.
 - **Tests** are in `../tests/` and mirror the module names.

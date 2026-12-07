@@ -1,11 +1,21 @@
 # User Guide
 
 This guide covers the configuration and export options for the GeoParquet layer
-extractor. Run the Python commands from the `src` folder.
+extractor. Run every command from the project root (the folder that contains
+`pyproject.toml`).
 
-Note: This is similar to the QGIS Plugin that supports downloading geoparquet via QGIS extent. See: https://github.com/cholmes/qgis_plugin_gpq_downloader/
+Two guides cover specific workflows in more depth:
 
-Note: ArcGIS Pro addin (current OVERTURE) also now available that support downloading geoparquet via ArcGIS Pro extent. Also additional tools.
+- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): choosing
+  between downloaded files, remote-only catalogs, existing local files, and
+  DuckDB tables.
+- [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md):
+  converting a JSON STAC catalog into a STAC GeoParquet file and extracting
+  layers from it.
+
+Note: This is similar to the QGIS Plugin by Chris Holmes that supports downloading geoparquet via QGIS extent. See: https://github.com/cholmes/qgis_plugin_gpq_downloader/. See this file as a good collection of open data source: https://github.com/cholmes/qgis_plugin_gpq_downloader/blob/main/gpq_downloader/data/presets.json
+
+Note: ArcGIS Pro addin (current OVERTURE) is also now available and supports downloading geoparquet via ArcGIS Pro extent. Also additional tools.
 https://cofgisonline.maps.arcgis.com/home/item.html?id=8293d1220b7848848ce316b4fa3263b5#overview
 
 Note: Overture also has its own download tools and library: See: https://github.com/OvertureMaps/overturemaps-py/blob/main/README.md
@@ -16,13 +26,15 @@ When no configuration options are supplied, the runner uses:
 
 - Layer configuration: `nztopo`
 - URL data path: `nztopodev`
-- Layer file: `config/nztopo_layers.yml`
-- URL file: `config/url_data_paths.yml`
+- Layer file: `src/config/nztopo_layers.yml`
+- URL file: `src/config/url_data_paths.yml`
+- Layers: `airport` and `building_point`
 - Export folder: `exports`
-- Default bbox: `NZ_MAINLAND`
+- Extents: the NZ regional coverage set (see [Named Bboxes](#named-bboxes))
 
 The current `nztopodev` URL is stored in `url_data_paths.yml`, rather than in
-the Python source.
+the Python source. When `GeoParquetLayer` is used directly from Python, its
+default bbox is `NZ_MAINLAND`.
 
 ## Install And Run
 
@@ -30,22 +42,25 @@ Install the locked dependencies and view the runner options:
 
 ```powershell
 uv sync
-Set-Location src
-uv run python -m run_extract_geoparquet --help
+uv run python -m src.run_extract_geoparquet --help
 ```
 
 Run the default export:
 
 ```powershell
-uv run python -m run_extract_geoparquet
+uv run python -m src.run_extract_geoparquet
 ```
 
 The runner writes GeoParquet files and an `extract_geoparquet.log` file under
 `exports`.
 
+Existing GeoParquet outputs are protected: the run stops with an error naming
+the file. Add `--overwrite` to replace it. The new file is written to a
+temporary name first, so the previous file is kept if the export fails.
+`--overwrite` does not apply to `--export-format duckdb` or `--catalog-only`.
+
 For manual runs and PyInstaller executable builds, see
-[PYINSTALLER.md](PYINSTALLER.md). Its commands run from the project root;
-the source-module commands in this guide continue to run from `src`.
+[PYINSTALLER.md](PYINSTALLER.md).
 
 ## Export To DuckDB
 
@@ -53,7 +68,7 @@ To write layers into a DuckDB database instead, select the DuckDB format and
 provide a database path:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport,building_point `
   --bbox-name CHATHAM_ISLANDS `
   --export-format duckdb `
@@ -70,7 +85,7 @@ uv run python -c "import duckdb; connection = duckdb.connect(r'C:\Temp\exports\n
 Add another layer to the same database by reusing the database path:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names coastline `
   --bbox-name CHATHAM_ISLANDS `
   --export-format duckdb `
@@ -88,7 +103,7 @@ Use `--create-catalog` to export GeoParquet normally and create a
 `catalog.duckdb` database in the same folder as the exported files:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport,building_point `
   --bbox-name CHATHAM_ISLANDS `
   --create-catalog
@@ -141,7 +156,7 @@ Use `--catalog-only` when the catalog should point directly at the configured
 HTTP or S3 GeoParquet source and no local Parquet export is required:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --catalog-only `
   --export-folder C:\Temp\geoparquet-catalog
 ```
@@ -184,7 +199,7 @@ Use `--catalog-folder` to create a catalog for GeoParquet files that already
 exist locally:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --catalog-folder C:\Data\temp\topographic-data-dev-67-full
 ```
 
@@ -219,22 +234,22 @@ use absolute paths, rerun the command after moving the folder.
 Use `--layer-names` with a comma-separated list:
 
 ```powershell
-uv run python -m run_extract_geoparquet --layer-names airport,building_point
+uv run python -m src.run_extract_geoparquet --layer-names airport,building_point
 ```
 
 Or use `--layer-config` with a YAML file whose keys are layer names:
 
 ```powershell
-uv run python -m run_extract_geoparquet --layer-config config/nztopo_layers.yml
+uv run python -m src.run_extract_geoparquet --layer-config src/config/nztopo_layers.yml
 ```
 
-The layer names and themes are defined in `config/nztopo_layers.yml`. Use
+The layer names and themes are defined in `src/config/nztopo_layers.yml`. Use
 `--theme` with `--layer-config` to export every layer whose theme matches the
 specified value:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
-  --layer-config config/nztopo_layers.yml `
+uv run python -m src.run_extract_geoparquet `
+  --layer-config src/config/nztopo_layers.yml `
   --theme landcover `
   --bbox-name HAMILTON_URBAN_AREA
 ```
@@ -253,20 +268,25 @@ Use `--query` to filter exported rows with a `field=value` condition. Quote
 string values when needed, and repeat the option for multiple conditions:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names marine `
   --query "service='slipway'"
 ```
 
+Values are read as Python literals: `'slipway'` is a string, `5` and `2.5` are
+numbers, `True` and `False` are booleans, and `None` matches null values
+(`IS NULL`). An unquoted value that is not a literal, such as `slipway`, is
+treated as a string. Lists and other types are rejected.
+
 ## URL Data Paths
 
 URL bases and relative data path templates are defined in
-`config/url_data_paths.yml`:
+`src/config/url_data_paths.yml`:
 
 ```yaml
 nztopodev:
   url: https://d1jzh93b1t1cv.cloudfront.net/data
-  data_path: "{layer_name}/latest/"
+  data_path: "{layer_name}/latest/{layer_name}.parquet"
 overture:
   url: s3://overturemaps-us-west-2
   data_path: "release/{date}/theme={theme}/type={layer_name}/*"
@@ -278,30 +298,86 @@ default is `nztopodev`. Select the configured source with
 
 ```powershell
 # nztopodev
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
   --url-data-path nztopodev
 
 # overture S3
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names building `
   --url-data-path overture `
   --release-date 2026-09-23.1 `
   --bbox-name HAMILTON_URBAN_AREA
-
 ```
 
 The Overture examples use the `building` layer, whose configured theme is
-`buildings`. Replace `2024-08-20.0` with a release available from the selected
-source.
+`buildings`, so the source path resolves to
+`s3://overturemaps-us-west-2/release/2026-09-23.1/theme=buildings/type=building/*`.
+Replace `2026-09-23.1` with a release available from the selected source.
 
 Use `--url-path-config` when the URL keys are stored in another YAML file:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
-  --url-path-config config/url_data_paths.yml `
+uv run python -m src.run_extract_geoparquet `
+  --url-path-config src/config/url_data_paths.yml `
   --url-data-path overture
 ```
+
+### Extract Layers From A STAC GeoParquet Catalog
+
+`run_extract_stac_geoparquet` reads a local or HTTPS STAC GeoParquet catalog,
+selects its rows with DuckDB SQL, and exports features from each selected
+GeoParquet asset. By default it:
+
+- selects rows with `contains(id, 'latest')`;
+- reads source URLs from `assets.parquet.href`;
+- names each output `<title>.parquet`; and
+- exports all configured New Zealand extents.
+
+```powershell
+uv run python -m src.run_extract_stac_geoparquet `
+  stac_examples\topo_stac_catalog.parquet `
+  --export-folder exports\topo
+```
+
+Select one layer and an explicit extent:
+
+```powershell
+uv run python -m src.run_extract_stac_geoparquet `
+  stac_examples\topo_stac_catalog.parquet `
+  --export-folder exports\topo `
+  --where "title = 'land_cover_line' AND contains(id, 'latest')" `
+  --extent 174.7,-41.4,174.9,-41.2
+```
+
+Use a named extent:
+
+```powershell
+uv run python -m src.run_extract_stac_geoparquet `
+  https://example.test/topo_stac_catalog.parquet `
+  --export-folder exports\topo `
+  --bbox-name AUCKLAND_REGION
+```
+
+Use `--href-field` for catalogs whose GeoParquet asset is stored under another
+dotted field path. For example:
+
+```powershell
+--href-field assets.data.href
+```
+
+Existing outputs are protected. Add `--overwrite` to replace the selected
+layer files; the previous file is kept until the new one is complete.
+`--bbox-name` adds a lowercase subfolder to `--export-folder`, as it does for
+`src.run_extract_geoparquet`. Selected rows must have unique, filename-safe
+titles.
+
+The `--where` value is the SQL expression after `WHERE`. It runs against a
+copy of the catalog with file and network access switched off, so it can
+filter on any catalog column but cannot read files or URLs. Semicolons are
+rejected, even inside quoted values. When the catalog is an HTTPS URL, its
+asset hrefs must be `https://` or `s3://`; a remote catalog that points at a
+local path is refused.
 
 ### Forest Typology Catalog
 
@@ -309,7 +385,7 @@ Export the Forest Typology STAC items that intersect `NZ_MAINLAND` from the
 Source Cooperative catalog:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names items `
   --url-data-path forest-typology-catalogs-source_coop `
   --bbox-name NZ_MAINLAND `
@@ -328,7 +404,7 @@ multiple geometry types in one layer. Use `--split-geometry-types` to reload
 each completed export and create one additional parquet file per type:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names buildings `
   --url-data-path openstreetmap-layerlake `
   --split-geometry-types
@@ -341,12 +417,12 @@ removed.
 
 ## Named Bboxes
 
-Named bboxes are defined in `config/nz_names_bboxes.yml`.
+Named bboxes are defined in `src/config/nz_names_bboxes.yml`.
 
 Use a named bbox from the runner:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
   --bbox-name CHATHAM_ISLANDS
 ```
@@ -354,8 +430,28 @@ uv run python -m run_extract_geoparquet `
 When `--bbox-name` is used, output is placed in a lowercase subfolder such as
 `exports/chatham_islands`.
 
+Supported `--bbox-name` values:
+
+| Group | Names |
+| --- | --- |
+| Mainland | `NZ_MAINLAND` |
+| Regions | `NORTHLAND_REGION`, `AUCKLAND_REGION`, `WAIKATO_REGION`, `BAY_OF_PLENTY_REGION`, `GISBORNE_REGION`, `HAWKES_BAY_REGION`, `TARANAKI_REGION`, `MANAWATU_WHANGANUI_REGION`, `GREATER_WELLINGTON_REGION`, `WEST_COAST_REGION`, `CANTERBURY_REGION`, `OTAGO_REGION`, `SOUTHLAND_REGION`, `TASMAN_REGION`, `NELSON_REGION`, `MARLBOROUGH_REGION` |
+| Offshore islands | `CHATHAM_ISLANDS`, `SNARES_ISLANDS`, `AUCKLAND_ISLANDS`, `CAMPBELL_ISLAND`, `ANTIPODES_ISLANDS`, `BOUNTY_ISLANDS`, `RAOUL_ISLAND`, `MACAULEY_CURTIS_ISLANDS` |
+| Urban areas | `AUCKLAND_URBAN_AREA`, `GREATER_WELLINGTON_URBAN_AREA`, `CHRISTCHURCH_URBAN_AREA`, `KAITAIA_URBAN_AREA`, `WHANGAREI_URBAN_AREA`, `HAMILTON_URBAN_AREA`, `TAURANGA_URBAN_AREA`, `ROTORUA_URBAN_AREA`, `GISBORNE_URBAN_AREA`, `NAPIER_HASTINGS_URBAN_AREA`, `TAUPO_URBAN_AREA`, `NEW_PLYMOUTH_URBAN_AREA`, `WHANGANUI_URBAN_AREA`, `PALMERSTON_NORTH_URBAN_AREA`, `PARAPARAUMU_URBAN_AREA`, `WELLINGTON_URBAN_AREA`, `NELSON_URBAN_AREA`, `BLENHEIM_URBAN_AREA`, `GREYMOUTH_URBAN_AREA`, `TIMARU_URBAN_AREA`, `DUNEDIN_URBAN_AREA`, `QUEENSTOWN_URBAN_AREA`, `INVERCARGILL_URBAN_AREA` |
+
+Regional bboxes are calculated from Stats NZ regional boundary data. Urban area
+names follow Stats NZ Urban Area labels. These bboxes are for coarse
+selection; the exact spatial test uses each feature's geometry.
+
+When no `--bbox-name`, `--extent` or `--extent-geopackage` is given, the runner
+exports the NZ regional coverage set: `NZ_MAINLAND`, `CHATHAM_ISLANDS`,
+`SNARES_ISLANDS`, `AUCKLAND_ISLANDS`, `CAMPBELL_ISLAND`, `ANTIPODES_ISLANDS`,
+`BOUNTY_ISLANDS`, `RAOUL_ISLAND` and `MACAULEY_CURTIS_ISLANDS`. Each area is
+queried separately, so the dispersed islands do not become one large
+ocean-sized query, and the results are written to one file per layer.
+
 To add another set of named bboxes, create a file following the
-`<name>_names_bboxes.yml` naming pattern in `config`.
+`<name>_names_bboxes.yml` naming pattern in `src/config`.
 
 ## Explicit Extents
 
@@ -363,7 +459,7 @@ Use `--extent` when the bbox is not already named. Coordinates must be in
 `west,south,east,north` order:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
   --extent 174.7,-41.4,174.9,-41.2
 ```
@@ -374,7 +470,7 @@ Use `--extent-geopackage` with `--extent-layer` to run one export for every
 non-null geometry in a GeoPackage layer:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
   --extent-geopackage C:\Temp\exports\study_areas\study_areas.gpkg `
   --extent-layer study_area
@@ -388,7 +484,7 @@ prevent features from overwriting one another, for example
 Export the Overture land-cover layer once for each study-area feature:
 
 ```powershell
-uv run python run_extract_geoparquet.py `
+uv run python -m src.run_extract_geoparquet `
   --layer-names land_cover `
   --theme base `
   --url-data-path overture `
@@ -408,12 +504,12 @@ The remote source resolves to
 Query one bbox:
 
 ```python
-from extract_geoparquet_layer import GeoParquetLayer
+from src.extract_geoparquet_layer import GeoParquetLayer
 
 layer = GeoParquetLayer(
-  "https://d1jzh93b1t1cv.cloudfront.net/data",
-  "airport",
-  bbox="NZ_MAINLAND",
+    "https://d1jzh93b1t1cv.cloudfront.net/data",
+    "airport",
+    bbox="NZ_MAINLAND",
 )
 rows = layer.query_bbox()
 ```
@@ -440,7 +536,7 @@ Set a different output folder with `export_folder`:
 
 ```python
 layer = GeoParquetLayer(
-  "https://d1jzh93b1t1cv.cloudfront.net/data",
+    "https://d1jzh93b1t1cv.cloudfront.net/data",
     "airport",
     export_folder="data/exports",
 )
@@ -516,7 +612,7 @@ folder. Explicit and GeoPackage extents use the export folder directly.
 Run one layer for the Chatham Islands using the default NZ URL configuration:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names island `
   --bbox-name CHATHAM_ISLANDS `
   --url-data-path nztopodev `
@@ -526,8 +622,8 @@ uv run python -m run_extract_geoparquet `
 Run all layers from the NZ layer configuration for the Chatham Islands:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
-  --layer-config config/nztopo_layers.yml `
+uv run python -m src.run_extract_geoparquet `
+  --layer-config src/config/nztopo_layers.yml `
   --bbox-name CHATHAM_ISLANDS `
   --url-data-path nztopodev `
   --export-folder C:\temp\exports
@@ -536,8 +632,8 @@ uv run python -m run_extract_geoparquet `
 Run all configured layers using the default NZ regional coverage and URL:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
-  --layer-config config/nztopo_layers.yml `
+uv run python -m src.run_extract_geoparquet `
+  --layer-config src/config/nztopo_layers.yml `
   --url-data-path nztopodev `
   --export-folder C:\temp\exports
 ```
@@ -545,7 +641,7 @@ uv run python -m run_extract_geoparquet `
 Run the Overture buildings layer for the Hamilton urban area from S3:
 
 ```powershell
-uv run python -m run_extract_geoparquet `
+uv run python -m src.run_extract_geoparquet `
   --layer-names building `
   --bbox-name HAMILTON_URBAN_AREA `
   --url-data-path overture `
@@ -562,7 +658,7 @@ continuation:
 Run one layer for the Chatham Islands:
 
 ```cmd
-uv run python -m run_extract_geoparquet ^
+uv run python -m src.run_extract_geoparquet ^
   --layer-names island ^
   --bbox-name CHATHAM_ISLANDS ^
   --url-data-path nztopodev ^
@@ -572,8 +668,8 @@ uv run python -m run_extract_geoparquet ^
 Run all configured layers for the Chatham Islands:
 
 ```cmd
-uv run python -m run_extract_geoparquet ^
-  --layer-config config/nztopo_layers.yml ^
+uv run python -m src.run_extract_geoparquet ^
+  --layer-config src/config/nztopo_layers.yml ^
   --bbox-name CHATHAM_ISLANDS ^
   --url-data-path nztopodev ^
   --export-folder C:\temp\exports
@@ -582,8 +678,8 @@ uv run python -m run_extract_geoparquet ^
 Run all configured layers using the default NZ regional coverage:
 
 ```cmd
-uv run python -m run_extract_geoparquet ^
-  --layer-config config/nztopo_layers.yml ^
+uv run python -m src.run_extract_geoparquet ^
+  --layer-config src/config/nztopo_layers.yml ^
   --url-data-path nztopodev ^
   --export-folder C:\temp\exports
 ```
@@ -591,7 +687,7 @@ uv run python -m run_extract_geoparquet ^
 Run the Overture buildings layer for the Hamilton urban area from S3:
 
 ```cmd
-uv run python -m run_extract_geoparquet ^
+uv run python -m src.run_extract_geoparquet ^
   --layer-names building ^
   --bbox-name HAMILTON_URBAN_AREA ^
   --url-data-path overture ^
@@ -605,8 +701,8 @@ line continuation and Linux paths use `/`:
 Run all configured layers for the Chatham Islands:
 
 ```bash
-uv run python -m run_extract_geoparquet \
-  --layer-config config/nztopo_layers.yml \
+uv run python -m src.run_extract_geoparquet \
+  --layer-config src/config/nztopo_layers.yml \
   --bbox-name CHATHAM_ISLANDS \
   --url-data-path nztopodev \
   --export-folder /tmp/geoparquet-exports
@@ -615,23 +711,12 @@ uv run python -m run_extract_geoparquet \
 Run all configured layers using the default NZ regional coverage:
 
 ```bash
-uv run python -m run_extract_geoparquet \
-  --layer-config config/nztopo_layers.yml \
+uv run python -m src.run_extract_geoparquet \
+  --layer-config src/config/nztopo_layers.yml \
   --url-data-path nztopodev \
   --export-folder /tmp/geoparquet-exports
 ```
 
-When no `--bbox-name` or `--extent` is supplied, the runner uses the NZ
-regional coverage set:
-
-- `NZ_MAINLAND`
-- `CHATHAM_ISLANDS`
-- `SNARES_ISLANDS`
-- `AUCKLAND_ISLANDS`
-- `CAMPBELL_ISLAND`
-- `ANTIPODES_ISLANDS`
-- `BOUNTY_ISLANDS`
-- `RAOUL_ISLAND`
-- `MACAULEY_CURTIS_ISLANDS`
-
-Use `--bbox-name` or `--extent` when only one area should be exported.
+Without `--bbox-name` or `--extent`, these runs export the NZ regional coverage
+set listed under [Named Bboxes](#named-bboxes). Use `--bbox-name` or `--extent`
+when only one area should be exported.
