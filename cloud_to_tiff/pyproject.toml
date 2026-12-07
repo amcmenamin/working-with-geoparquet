@@ -1,0 +1,22 @@
+[project]
+name = "cloud-to-tiff"
+version = "0.1.0"
+description = "Download TIFF imagery selected from a GeoParquet STAC catalog"
+authors = [{name = "Andrew McMenamin"}]
+readme = "README.md"
+license = "MIT"
+keywords = ["geospatial", "stac", "tiff", "s3"]
+requires-python = ">=3.11"
+dependencies = [
+	"duckdb>=2.0",
+	"obstore>=0.9.4",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+	"pytest>=8",
+]

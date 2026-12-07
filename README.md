@@ -4,6 +4,8 @@ This code base has been developed to help access data. It is not considered prod
 
 **cloud_to_geoparquet** support methods to access new zealand and other common geoparquet datasets and optional creating a duckdb catalogue to support SQL query against parquet files. Also creates geoparquet STAC catalog from static stac json files.
 
+**cloud_to_tiff** downloads TIFF imagery selected spatially from an Item-depth GeoParquet STAC catalog. It supports public S3, HTTPS, and local assets.
+
 **rasterbands_to_geoparquet** - **WORK IN PORGRESS** - mainly around concept of converting multi band rasters in single bands or geoparquet. May be deleted as concept at this point.
 
 # Disclaimer

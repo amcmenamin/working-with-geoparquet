@@ -41,6 +41,15 @@ uv run python -m src.run_create_stac --help
 uv run python -m src.run_extract_stac_geoparquet --help
 ```
 
+Write the unique first path component from each root Catalog `child` href to
+a CSV file:
+
+```powershell
+uv run python -m src.get_unique_top_catalog_names `
+  https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
+  exports\nz_imagery_top_catalog_names.csv
+```
+
 ## Tests
 
 ```powershell
