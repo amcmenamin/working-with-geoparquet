@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from src.get_unique_top_catalog_names import (
+from cloud_to_geoparquet.utils.get_unique_top_catalog_names import (
 	get_unique_top_catalog_names,
 	load_catalog,
 	top_catalog_name,
