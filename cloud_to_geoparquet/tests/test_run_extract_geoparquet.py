@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 import src.run_extract_geoparquet as run_extract
+from src.extract_geoparquet_layer import ProjectedLayerError
 
 
 def test_catalog_folder_overwrite_deletes_existing_catalog(
@@ -63,7 +64,9 @@ def test_overwrite_is_accepted_for_geoparquet_exports(
 	assert run_extract.parse_arguments().overwrite is True
 
 
-def _fake_layer(created: list[object]) -> type:
+def _fake_layer(
+	created: list[object], projected: frozenset[str] = frozenset()
+) -> type:
 	class FakeLayer:
 		NZ_BBOX_NAMES = ()
 		NAMED_BBOXES: dict[str, object] = {}
@@ -77,7 +80,12 @@ def _fake_layer(created: list[object]) -> type:
 			self.output_path = export_folder / "nztopodev" / f"{layer_name}.parquet"
 			created.append(self)
 
+		def check_geographic_source(self) -> None:
+			if self.layer_name in projected:
+				raise ProjectedLayerError(f"{self.layer_name} is projected")
+
 		def export_bbox(self) -> tuple[Path, str]:
+			self.output_path.parent.mkdir(parents=True, exist_ok=True)
 			self.output_path.write_bytes(b"replacement")
 			return self.output_path, "COPY"
 
@@ -111,3 +119,37 @@ def test_existing_export_requires_overwrite(
 	monkeypatch.setattr("sys.argv", [*arguments, "--overwrite"])
 	run_extract.main()
 	assert output_path.read_bytes() == b"replacement"
+
+
+def test_projected_layer_is_skipped_and_run_continues(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	created: list[object] = []
+	monkeypatch.setattr(
+		run_extract,
+		"GeoParquetLayer",
+		_fake_layer(created, frozenset({"nz_topo50_grid"})),
+	)
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_extract_geoparquet",
+			"--layer-names",
+			"nz_topo50_grid,airport",
+			"--extent",
+			"174,-42,175,-41",
+			"--export-folder",
+			str(tmp_path),
+		],
+	)
+
+	run_extract.main()
+
+	assert not (tmp_path / "nztopodev" / "nz_topo50_grid.parquet").exists()
+	assert (tmp_path / "nztopodev" / "airport.parquet").read_bytes() == b"replacement"
+	captured = capsys.readouterr()
+	assert "Skipped nz_topo50_grid: nz_topo50_grid is projected" in captured.err
+	assert "Skipped 1 projected layer(s)" in captured.err
+	assert "Exported airport" in captured.out

@@ -122,6 +122,7 @@ All writes for one registration happen in a single transaction, and the metadata
   3. Selects extents from `--bbox-name`, `--extent`, `--extent-geopackage`. All three are optional; with none of them every row is selected (no spatial filter).
   4. For each layer and extent: builds a `GeoParquetLayer`, then exports it (or only catalogs it), then optionally catalogs it and splits it by geometry type.
   5. Logs the executed SQL to `extract_geoparquet.log` in the export folder.
+- Before any bbox filter (export, query or `--catalog-only` view), `GeoParquetLayer.check_geographic_source()` reads the first source file's GeoParquet `geo` bbox (cached per URL). If it falls outside longitude/latitude ranges it raises `ProjectedLayerError`, because degree bboxes would match no rows. `main()` catches it, skips that layer (all of its extents), and lists the skipped layers at the end. Unreadable or missing metadata skips the check.
 - An existing GeoParquet output raises `FileExistsError` unless `--overwrite` is given. `--overwrite` is rejected for the `duckdb` format and `--catalog-only`.
 
 ### `run_extract_stac_geoparquet.py` (CLI)

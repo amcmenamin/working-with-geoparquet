@@ -463,6 +463,15 @@ When no `--bbox-name`, `--extent` or `--extent-geopackage` is given, the runner
 selects all rows from each configured source. Use `--bbox-name` or `--extent`
 when only one area should be selected.
 
+Bboxes are longitude/latitude degrees. Layers stored in projected
+coordinates, such as `nz_topo50_grid` in NZTM metres, cannot be filtered by
+`--bbox-name`, `--extent` or `--extent-geopackage`. The runner reads the
+source GeoParquet `geo` metadata bbox and skips such layers with a message,
+instead of silently returning no rows; the remaining layers still run, and a
+summary of skipped layers is printed at the end. Run skipped layers without a
+spatial option. The check uses the coordinate values, not the declared CRS, so it
+also catches files whose CRS metadata is wrong.
+
 To add another set of named bboxes, create a file following the
 `<name>_names_bboxes.yml` naming pattern in `src/config`.
 

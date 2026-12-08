@@ -1,8 +1,10 @@
 import duckdb
+import json
 import logging
 import math
 import re
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -33,6 +35,59 @@ NZ_BBOX_NAMES = (
 WORLD_BBOX = (-180.0, -90.0, 180.0, 90.0)
 NAMED_BBOX_CONFIG = NamedBBoxes()
 QUERY_FIELD_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class ProjectedLayerError(ValueError):
+	"""Raised when a longitude/latitude bbox is applied to projected coordinates."""
+
+
+def _is_geographic_extent(extent: tuple[float, float, float, float]) -> bool:
+	"""Return whether an extent fits within longitude/latitude ranges."""
+	west, south, east, north = extent
+	return (
+		-180.0 <= west <= 180.0
+		and -180.0 <= east <= 180.0
+		and -90.0 <= south <= 90.0
+		and -90.0 <= north <= 90.0
+	)
+
+
+@lru_cache(maxsize=128)
+def _read_source_extent(parquet_url: str) -> tuple[float, float, float, float] | None:
+	"""Return the GeoParquet ``geo`` metadata bbox of the first source file.
+
+	The bbox is read from coordinates as written, so it detects projected data
+	even when the declared CRS is wrong. Returns None when the metadata cannot
+	be read or has no bbox; the caller then skips the check.
+	"""
+	connection = duckdb.connect()
+	try:
+		connection.execute("SET allow_asterisks_in_http_paths = true")
+		row = connection.execute(
+			"""
+			SELECT decode(value)
+			FROM parquet_kv_metadata(?)
+			WHERE decode(key) = 'geo'
+			LIMIT 1
+			""",
+			[parquet_url],
+		).fetchone()
+	except duckdb.Error:
+		return None
+	finally:
+		connection.close()
+	if row is None:
+		return None
+	try:
+		metadata = json.loads(row[0])
+		column = metadata["columns"][metadata.get("primary_column", "geometry")]
+		bbox = column["bbox"]
+		if len(bbox) == 6:
+			bbox = (bbox[0], bbox[1], bbox[3], bbox[4])
+		west, south, east, north = (float(value) for value in bbox)
+	except (KeyError, TypeError, ValueError):
+		return None
+	return west, south, east, north
 
 
 def _sql_literal(value: object) -> str:
@@ -199,6 +254,7 @@ class GeoParquetLayer:
 		"""
 		if not bboxes:
 			return []
+		self.check_geographic_source()
 		connection = duckdb.connect()
 		try:
 			self._configure_connection(connection)
@@ -227,7 +283,26 @@ class GeoParquetLayer:
 		| tuple[tuple[float, float, float, float], ...],
 	) -> tuple[Path, str]:
 		"""Export rows and return the artifact path and executed SQL."""
+		self.check_geographic_source()
 		return self._export_select_query(self.build_select_query(bboxes))
+
+	def check_geographic_source(self) -> None:
+		"""Reject bbox filtering when the source coordinates are not lon/lat.
+
+		Bbox filters are WGS84 degrees, so against projected coordinates such
+		as NZTM metres they silently match no rows.
+		"""
+		extent = _read_source_extent(self.parquet_url)
+		if extent is None or _is_geographic_extent(extent):
+			return
+		west, south, east, north = extent
+		raise ProjectedLayerError(
+			f"Layer {self.layer_name!r} uses projected coordinates "
+			f"(source extent {west:.0f},{south:.0f},{east:.0f},{north:.0f}), but bbox "
+			"filters are longitude/latitude degrees and would match no rows. "
+			"Run without --bbox-name, --extent or --extent-geopackage to "
+			"select all rows."
+		)
 
 	def build_select_query(
 		self, bboxes: set[tuple[float, float, float, float]]

@@ -5,7 +5,7 @@ import duckdb
 import pytest
 
 import src.run_extract_geoparquet as run_extract
-from src.extract_geoparquet_layer import GeoParquetLayer
+from src.extract_geoparquet_layer import GeoParquetLayer, ProjectedLayerError
 
 
 def _write_layer(path: Path) -> None:
@@ -174,3 +174,68 @@ def test_export_replaces_existing_output(tmp_path: Path) -> None:
 			"SELECT count(*) FROM read_parquet(?)",
 			[str(output_path)],
 		).fetchone() == (4,)
+
+
+def _write_projected_layer(path: Path) -> None:
+	"""Write NZTM-style metre coordinates, as used by nz_topo50_grid."""
+	with duckdb.connect() as connection:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute(
+			"""
+			COPY (
+				SELECT
+					ST_Point(x, y) AS geometry,
+					{'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y} AS bbox
+				FROM (VALUES (1080000.0, 4740000.0), (2090000.0, 6195000.0))
+					AS rows(x, y)
+			) TO ? (FORMAT PARQUET)
+			""",
+			[str(path)],
+		)
+
+
+def test_bbox_filter_on_projected_layer_is_rejected(tmp_path: Path) -> None:
+	source_path = tmp_path / "projected.parquet"
+	_write_projected_layer(source_path)
+	layer = GeoParquetLayer(
+		"",
+		"grid",
+		bbox="NZ_MAINLAND",
+		export_folder=tmp_path,
+		url_data_path="local",
+		parquet_url=str(source_path),
+	)
+
+	with pytest.raises(ProjectedLayerError, match="projected coordinates"):
+		layer.query_bbox()
+	with pytest.raises(ProjectedLayerError, match="projected coordinates"):
+		layer.export_bbox()
+	assert not layer.output_path.exists()
+
+
+def test_projected_layer_exports_without_bbox(tmp_path: Path) -> None:
+	source_path = tmp_path / "projected.parquet"
+	_write_projected_layer(source_path)
+	layer = GeoParquetLayer(
+		"",
+		"grid",
+		bbox=None,
+		export_folder=tmp_path,
+		url_data_path="local",
+		parquet_url=str(source_path),
+	)
+
+	output_path, _ = layer.export_bbox()
+
+	with duckdb.connect() as connection:
+		assert connection.execute(
+			"SELECT count(*) FROM read_parquet(?)", [str(output_path)]
+		).fetchone() == (2,)
+
+
+def test_geographic_layer_passes_projection_check(tmp_path: Path) -> None:
+	source_path = tmp_path / "points.parquet"
+	_write_layer(source_path)
+
+	_layer(source_path, ()).check_geographic_source()

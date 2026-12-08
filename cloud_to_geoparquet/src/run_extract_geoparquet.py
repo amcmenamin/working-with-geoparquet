@@ -3,16 +3,25 @@
 import argparse
 import ast
 import logging
+import sys
 from pathlib import Path
 
 try:
 	from src.configuration import Config
-	from src.extract_geoparquet_layer import WORLD_BBOX, GeoParquetLayer
+	from src.extract_geoparquet_layer import (
+		WORLD_BBOX,
+		GeoParquetLayer,
+		ProjectedLayerError,
+	)
 	from src.geoparquet_catalog import CatalogExtent, GeoParquetCatalog
 	from src.read_aoi import ReadAoi
 except ModuleNotFoundError:
 	from configuration import Config
-	from extract_geoparquet_layer import WORLD_BBOX, GeoParquetLayer
+	from extract_geoparquet_layer import (
+		WORLD_BBOX,
+		GeoParquetLayer,
+		ProjectedLayerError,
+	)
 	from geoparquet_catalog import CatalogExtent, GeoParquetCatalog
 	from read_aoi import ReadAoi
 
@@ -317,6 +326,7 @@ def main() -> None:
 	else:
 		bbox = arguments.bbox_name or arguments.extent
 		extent_exports = ((bbox, ""),)
+	skipped_layers: list[str] = []
 	for layer_name in selected_layers:
 		for bbox, output_suffix in extent_exports:
 			layer_theme = (
@@ -354,6 +364,14 @@ def main() -> None:
 				catalog_extents = (
 					CatalogExtent("EXPLICIT_EXTENT", layer.bbox),
 				)
+			if bbox is not None:
+				try:
+					layer.check_geographic_source()
+				except ProjectedLayerError as error:
+					print(f"Skipped {layer_name}: {error}", file=sys.stderr)
+					logger.info("Skipped %s: %s", layer_name, error)
+					skipped_layers.append(layer_name)
+					break
 			if arguments.catalog_only:
 				catalog = GeoParquetCatalog(
 					layer.output_path.parent / "catalog.duckdb"
@@ -432,6 +450,13 @@ def main() -> None:
 							f"Cataloged {split_output_path.name} as "
 							f"{entry.view_name} in {entry.catalog_path}"
 						)
+	if skipped_layers:
+		print(
+			f"Skipped {len(skipped_layers)} projected layer(s) that cannot use a "
+			f"bbox filter: {', '.join(skipped_layers)}. Run them without "
+			"--bbox-name, --extent or --extent-geopackage.",
+			file=sys.stderr,
+		)
 
 
 if __name__ == "__main__":
