@@ -1,10 +1,22 @@
-"""Export New Zealand GeoParquet examples for airport and building-point layers."""
+"""Command-line extractor for remote GeoParquet layers.
+
+Exports the selected layers (default: airport and building_point) for a named
+bbox, an explicit extent, each feature of a GeoPackage layer, or all rows. The
+exports go to GeoParquet files or DuckDB tables, with an optional local DuckDB
+catalog. ``--catalog-only`` catalogs remote views without exporting, and
+``--catalog-folder`` catalogs existing files.
+
+Projected layers are skipped when a bbox is given. DuckDB errors fail only the
+layer they occur in; the run continues and exits with status 1.
+"""
 
 import argparse
 import ast
 import logging
 import sys
 from pathlib import Path
+
+import duckdb
 
 try:
 	from src.configuration import Config
@@ -287,7 +299,7 @@ def parse_arguments() -> argparse.Namespace:
 	return arguments
 
 
-def main() -> None:
+def main() -> int:
 	"""Export the selected layers using the requested spatial coverage."""
 	arguments = parse_arguments()
 	if arguments.catalog_folder is not None:
@@ -310,7 +322,7 @@ def main() -> None:
 				f"Cataloged local {entry.view_name}.parquet as "
 				f"{entry.view_name} in {entry.catalog_path}"
 			)
-		return
+		return 0
 	export_folder = (
 		arguments.export_folder / arguments.bbox_name.lower()
 		if arguments.bbox_name is not None
@@ -365,6 +377,15 @@ def main() -> None:
 		bbox = arguments.bbox_name or arguments.extent
 		extent_exports = ((bbox, ""),)
 	skipped_layers: list[str] = []
+	failed_layers: list[tuple[str, str]] = []
+
+	def report_layer_failure(name: str, error: duckdb.Error) -> None:
+		"""Print and log a layer's DuckDB error, then record it for the summary."""
+		message = str(error).splitlines()[0] or error.__class__.__name__
+		print(f"ERROR {name}: {message}. Continuing.", file=sys.stderr)
+		logger.error("Failed %s: %s", name, error)
+		failed_layers.append((name, message))
+
 	for layer_name in selected_layers:
 		for bbox, output_suffix in extent_exports:
 			layer_theme = (
@@ -412,21 +433,28 @@ def main() -> None:
 					logger.info("Skipped %s: %s", layer_name, error)
 					skipped_layers.append(layer_name)
 					break
+				except duckdb.Error as error:
+					report_layer_failure(layer.output_table_name, error)
+					break
 			if arguments.catalog_only:
 				catalog = GeoParquetCatalog(
 					layer.output_path.parent / "catalog.duckdb"
 				)
-				entry = catalog.register_remote(
-					layer.build_select_query(
-						None
-						if bbox is None
-						else [extent.bbox for extent in catalog_extents]
-					),
-					layer.output_table_name,
-					layer.layer_name,
-					layer.parquet_url,
-					catalog_extents,
-				)
+				try:
+					entry = catalog.register_remote(
+						layer.build_select_query(
+							None
+							if bbox is None
+							else [extent.bbox for extent in catalog_extents]
+						),
+						layer.output_table_name,
+						layer.layer_name,
+						layer.parquet_url,
+						catalog_extents,
+					)
+				except duckdb.Error as error:
+					report_layer_failure(layer.output_table_name, error)
+					break
 				print(
 					f"Cataloged remote {layer_name} as {entry.view_name} "
 					f"in {entry.catalog_path}"
@@ -441,10 +469,14 @@ def main() -> None:
 					f"Output already exists: {layer.output_path}. "
 					"Use --overwrite to replace it."
 				)
-			if bbox is None:
-				output_path, copy_query = layer.export_all()
-			else:
-				output_path, copy_query = layer.export_bbox()
+			try:
+				if bbox is None:
+					output_path, copy_query = layer.export_all()
+				else:
+					output_path, copy_query = layer.export_bbox()
+			except duckdb.Error as error:
+				report_layer_failure(layer.output_table_name, error)
+				break
 			if arguments.export_format == "duckdb":
 				print(
 					f"Exported {layer_name} to table "
@@ -464,19 +496,28 @@ def main() -> None:
 				else None
 			)
 			if catalog is not None:
-				entry = catalog.register(
-					output_path,
-					layer.output_table_name,
-					layer.layer_name,
-					layer.parquet_url,
-					catalog_extents,
-				)
+				try:
+					entry = catalog.register(
+						output_path,
+						layer.output_table_name,
+						layer.layer_name,
+						layer.parquet_url,
+						catalog_extents,
+					)
+				except duckdb.Error as error:
+					report_layer_failure(layer.output_table_name, error)
+					break
 				print(
 					f"Cataloged {output_path.name} as {entry.view_name} "
 					f"in {entry.catalog_path}"
 				)
 			if arguments.split_geometry_types:
-				for split_output_path in layer.split_geometry_types(output_path):
+				try:
+					split_output_paths = layer.split_geometry_types(output_path)
+				except duckdb.Error as error:
+					report_layer_failure(layer.output_table_name, error)
+					break
+				for split_output_path in split_output_paths:
 					print(f"Exported {layer_name} geometry type to {split_output_path}")
 					logger.info(
 						"Split %s by geometry type to %s",
@@ -502,7 +543,16 @@ def main() -> None:
 			"--bbox-name, --extent or --extent-geopackage.",
 			file=sys.stderr,
 		)
+	if failed_layers:
+		print(
+			f"Failed {len(failed_layers)} layer(s):",
+			file=sys.stderr,
+		)
+		for name, message in failed_layers:
+			print(f"  - {name}: {message}", file=sys.stderr)
+		return 1
+	return 0
 
 
 if __name__ == "__main__":
-	main()
+	sys.exit(main())

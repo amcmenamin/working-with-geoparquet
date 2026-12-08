@@ -7,9 +7,14 @@ Collection attributes into top-level columns. Item-depth output follows direct
 ``rel=item`` links from each Collection and flattens Item properties into
 top-level columns.
 
-Catalog traversal reads direct Collections by default. Recursive traversal is
-available for catalogs that expose both Collection and child Catalog links.
-At each level, direct Collections are processed before child Catalogs.
+By default, Catalog traversal reads the root's direct Collections and the
+Collections directly below each child Catalog. Recursive traversal follows
+every child Catalog link. At each level, direct Collections are processed
+before child Catalogs.
+
+Collection bboxes that are not CRS84 are transformed from ``source_proj_code``
+or from a single ``proj:code`` declared by the Collection's assets. Rows whose
+bbox still is not CRS84 are skipped.
 
 Asset and link ``href`` values are resolved to absolute URLs before they are
 written. The source Collections are preserved in the ``stac-geoparquet``

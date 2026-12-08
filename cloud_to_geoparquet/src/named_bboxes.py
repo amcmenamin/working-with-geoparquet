@@ -1,3 +1,5 @@
+"""Load named WGS84 bounding boxes from YAML configuration."""
+
 from pathlib import Path
 import sys
 from typing import Mapping

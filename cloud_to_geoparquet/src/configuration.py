@@ -1,3 +1,5 @@
+"""Load the layer and URL data path YAML configuration."""
+
 from pathlib import Path
 import sys
 from typing import Any

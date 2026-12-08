@@ -13,18 +13,26 @@ BBox = tuple[float, float, float, float]
 
 @dataclass(frozen=True)
 class CatalogEntry:
+	"""The catalog file and view name of one registered dataset."""
+
 	catalog_path: Path
 	view_name: str
 
 
 @dataclass(frozen=True)
 class CatalogExtent:
+	"""A named ``(west, south, east, north)`` extent recorded for a view."""
+
 	extent_name: str
 	bbox: BBox
 
 
 class GeoParquetCatalog:
-	"""Register local GeoParquet files as DuckDB views with export metadata."""
+	"""Register local GeoParquet files or filtered remote queries as DuckDB views.
+
+	Each view is recorded in the ``datasets`` table, its extents in
+	``extents``, and local exports in ``downloads``.
+	"""
 
 	def __init__(self, catalog_path: str | Path) -> None:
 		self.catalog_path = Path(catalog_path)
@@ -296,6 +304,11 @@ class GeoParquetCatalog:
 
 	@staticmethod
 	def _read_geoparquet_bbox(parquet_path: Path) -> BBox:
+		"""Return the file's ``geo`` bbox, or its geometry extent as a fallback.
+
+		The extent is calculated when the bbox is missing or crosses the
+		antimeridian (``west > east``).
+		"""
 		connection = duckdb.connect()
 		try:
 			metadata_rows = connection.execute(

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import duckdb
 import pytest
 
 import src.run_extract_geoparquet as run_extract
@@ -65,7 +66,9 @@ def test_overwrite_is_accepted_for_geoparquet_exports(
 
 
 def _fake_layer(
-	created: list[object], projected: frozenset[str] = frozenset()
+	created: list[object],
+	projected: frozenset[str] = frozenset(),
+	failed: frozenset[str] = frozenset(),
 ) -> type:
 	class FakeLayer:
 		NZ_BBOX_NAMES = ()
@@ -89,6 +92,13 @@ def _fake_layer(
 			self.output_path.parent.mkdir(parents=True, exist_ok=True)
 			self.output_path.write_bytes(b"replacement")
 			return self.output_path, "COPY"
+
+		def export_all(self) -> tuple[Path, str]:
+			if self.layer_name in failed:
+				raise duckdb.HTTPException(
+					f"HTTP GET failed for {self.layer_name}.parquet"
+				)
+			return self.export_bbox()
 
 	return FakeLayer
 
@@ -154,6 +164,44 @@ def test_projected_layer_is_skipped_and_run_continues(
 	assert "Skipped nz_topo50_grid: nz_topo50_grid is projected" in captured.err
 	assert "Skipped 1 projected layer(s)" in captured.err
 	assert "Exported airport" in captured.out
+
+
+def test_missing_remote_layer_is_reported_and_run_continues(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+	caplog: pytest.LogCaptureFixture,
+) -> None:
+	created: list[object] = []
+	monkeypatch.setattr(
+		run_extract,
+		"GeoParquetLayer",
+		_fake_layer(created, failed=frozenset({"wrong_name"})),
+	)
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_extract_geoparquet",
+			"--layer-names",
+			"wrong_name,airport",
+			"--export-folder",
+			str(tmp_path),
+		],
+	)
+
+	exit_code = run_extract.main()
+
+	assert exit_code == 1
+	assert not (tmp_path / "nztopodev" / "wrong_name.parquet").exists()
+	assert (tmp_path / "nztopodev" / "airport.parquet").read_bytes() == b"replacement"
+	captured = capsys.readouterr()
+	assert "ERROR wrong_name: HTTP GET failed for wrong_name.parquet. Continuing." in (
+		captured.err
+	)
+	assert "Failed 1 layer(s):" in captured.err
+	assert "  - wrong_name: HTTP GET failed for wrong_name.parquet" in captured.err
+	assert "Exported airport" in captured.out
+	assert "Failed wrong_name: HTTP GET failed for wrong_name.parquet" in caplog.text
 
 
 def test_antimeridian_bbox_is_rejected_without_geoparquet_export(

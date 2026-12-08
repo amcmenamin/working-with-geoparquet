@@ -84,10 +84,10 @@ Key elements:
   ```
   The cheap `bbox` comparisons come first, so DuckDB can skip row groups using Parquet statistics. The exact `ST_Intersects` test then runs only on the candidates. When there are several bboxes, their conditions are joined with `OR`.
 - **Attribute filters (`query`)**: `field = value` pairs joined with `AND`. Field names are checked against a simple-identifier regex (`QUERY_FIELD_PATTERN`) to prevent SQL injection.
-- **`query_bboxes()`**: runs the filter and returns the rows to Python. It is used for interactive work and tests.
-- **`build_select_query()`**: builds the SELECT with every value written into the SQL text as a literal (`_sql_literal()`: strings quoted and escaped, booleans as `TRUE`/`FALSE`, finite numbers as-is, anything else rejected; a `None` query value becomes `IS NULL`). Exports and catalog views need SQL text because they store or wrap it, so they cannot use bound `?` parameters. `query_bboxes()` reuses it.
-- **`export_bbox()` / `export_new_zealand()` / `export_bboxes()`**: export the filtered rows and return `(output_path, executed_sql)`.
-  - `parquet` format: runs `COPY (...) TO '<file>' (FORMAT PARQUET, COMPRESSION ZSTD)` and writes `exports/<url_data_path>/<layer><suffix>.parquet`. The COPY targets a hidden `.<name>.tmp` file that is moved into place with `Path.replace`, so a failed export keeps the previous file. A locked output raises a clear `PermissionError`.
+- **`query_bboxes()`**: runs the filter and returns the rows to Python. It is used for interactive work and tests. `query_bbox()` with no bbox (and `bbox=None` on the layer) calls `query_all()`, which applies only the attribute filters.
+- **`build_select_query(bboxes)`**: `None` builds a SELECT with no spatial filter; an empty collection is rejected. It builds the SELECT with every value written into the SQL text as a literal (`_sql_literal()`: strings quoted and escaped, booleans as `TRUE`/`FALSE`, finite numbers as-is, anything else rejected; a `None` query value becomes `IS NULL`). Exports and catalog views need SQL text because they store or wrap it, so they cannot use bound `?` parameters. `query_bboxes()` reuses it.
+- **`export_bbox()` / `export_new_zealand()` / `export_bboxes()` / `export_all()`**: export the filtered rows and return `(output_path, executed_sql)`. `export_bbox()` with no bbox calls `export_all()`.
+  - `parquet` format: runs `COPY (...) TO '<file>' (FORMAT PARQUET, COMPRESSION ZSTD)` (plus `GEOPARQUET_VERSION 'V2'` for 2.0) and writes `exports/<url_data_path>/<layer><suffix>.parquet`. The COPY targets a hidden `.<name>.tmp` file that is moved into place with `Path.replace`, so a failed export keeps the previous file. A locked output raises a clear `PermissionError`.
   - `duckdb` format: runs `CREATE TABLE <layer><suffix> AS ...` in the given database. It refuses to overwrite a table that already exists.
 - **`split_geometry_types()`**: splits an exported file into one file per `ST_GeometryType`, named `<stem>_<type>.parquet`. Rows with a null geometry go into a `_null` file.
 - **`geoparquet_version`** (`"1.0"`, `"1.1"` default, `"2.0"`; CLI `--geoparquet-version`): `1.0` and `1.1` use DuckDB's default V1 writer and `2.0` adds `GEOPARQUET_VERSION 'V2'` to the `COPY` (`_geoparquet_copy_option()`). DuckDB cannot write 1.1, so after each export and split file `finalize_geoparquet()` upgrades the `geo` metadata: version `1.1.0`, a `covering` for the `bbox` struct column when present, and `orientation`/`edges` copied from the source `geo` metadata (`_read_source_geo_column()`, cached per URL).
@@ -125,6 +125,7 @@ All writes for one registration happen in a single transaction, and the metadata
   3. Selects extents from `--bbox-name`, `--extent`, `--extent-geopackage`. All three are optional; with none of them every row is selected (no spatial filter).
   4. For each layer and extent: builds a `GeoParquetLayer`, then exports it (or only catalogs it), then optionally catalogs it and splits it by geometry type.
   5. Logs the executed SQL to `extract_geoparquet.log` in the export folder.
+  6. A `duckdb.Error` while exporting, cataloging or splitting a layer is reported (`report_layer_failure()`), that layer's remaining extents are skipped, and the run continues. The failures are listed at the end and `main()` returns exit status 1.
 - Before any bbox filter (export, query or `--catalog-only` view), `GeoParquetLayer.check_geographic_source()` reads the first source file's GeoParquet `geo` bbox (cached per URL). If it falls outside longitude/latitude ranges it raises `ProjectedLayerError`, because degree bboxes would match no rows. `main()` catches it, skips that layer (all of its extents), and lists the skipped layers at the end. Unreadable or missing metadata skips the check.
 - An existing GeoParquet output raises `FileExistsError` unless `--overwrite` is given. `--overwrite` is rejected for the `duckdb` format and `--catalog-only`.
 
@@ -145,6 +146,8 @@ run_extract_stac_geoparquet.py (CLI)
 - For an HTTPS catalog, `_check_href()` only accepts `https://` and `s3://` asset hrefs (`REMOTE_HREF_SCHEMES`), so a remote catalog cannot point the tool at local files. Local catalogs may use any href.
 - Each selected row must have an `id`, an `href`, and a `title` that is a safe filename (`OUTPUT_NAME_PATTERN`). Titles must be unique (case-insensitive), because each becomes `<title>.parquet`. Rows come back as frozen `StacLayer` dataclasses.
 - `main()` builds each `GeoParquetLayer` with an empty `url_data_path`, so outputs go straight into the export folder, plus a lowercase subfolder for `--bbox-name` as in `run_extract_geoparquet.py`. With no `--bbox-name` or `--extent` it calls `export_new_zealand()`.
+- `--geoparquet-version` (default `1.1`) and `--antimeridian-bbox` are passed to each `GeoParquetLayer`, as in `run_extract_geoparquet.py`.
+- Every export is bbox-filtered (all NZ regions by default), so a projected layer raises `ProjectedLayerError`. Unlike `run_extract_geoparquet.py`, this runner does not catch it: the run stops at that layer.
 - Existing outputs raise `FileExistsError` unless `--overwrite` is given. The SQL for each export is logged to `extract_stac_geoparquet.log`.
 
 ---
@@ -170,7 +173,7 @@ The public function. Steps:
 3. **Build rows** (`_rows_for_depth`):
    - `catalog_depth="collection"`: `_collection_row()` creates one Feature per Collection. Its geometry is built from the first spatial-extent bbox by `_bbox_geometry()`: a Polygon, or a MultiPolygon split at 180° when west > east (an antimeridian-crossing bbox). The datetime comes from `updated`, then `created`, then the start of the temporal interval. Namespaced attributes (keys containing `:`, e.g. `linz:geospatial_category`) become top-level columns.
    - `catalog_depth="item"`: follows each Collection's `rel=item` links, and `_item_row()` creates one row per Item with its properties as top-level columns. With `inherit_collection_fields=True`, each row also gets the Collection's namespaced fields plus `gsd`, `created` and `updated`; the Item's own properties take precedence.
-   - Rows whose bbox is not CRS84 (outside ±180/±90) or has south > north are logged with the specific reason (`_crs84_bbox_problem()`) and skipped; a total is printed at the end. For a bbox that is not CRS84, `source_proj_code` (for example `EPSG:2193`) lets `_collection_row()` transform it first.
+   - Rows whose bbox is not CRS84 (outside ±180/±90) or has south > north are logged with the specific reason (`_crs84_bbox_problem()`) and skipped; a total is printed at the end. For a bbox that is not CRS84, `_collection_row()` first transforms its four corners from `source_proj_code` (for example `EPSG:2193`) or, when that is not given, from a single `proj:code` declared by the Collection's assets (`_collection_proj_code()`).
    - Relative asset and link `href` values are converted to absolute URLs (`_make_asset_hrefs_absolute`, `_make_link_hrefs_absolute`).
    - If a property has the same name as a reserved top-level field, the function raises an error rather than silently overwriting the value.
 4. **Write Parquet**:
@@ -191,6 +194,18 @@ Other behaviour:
 ### `run_create_stac.py`
 
 A thin wrapper around `create_parquet_stac.main()`. It sets up logging and prints the start, end and elapsed time, even when the run fails.
+
+---
+
+## Utilities (`../utils/`)
+
+Standalone scripts that only need `duckdb` and `pyproj`; they do not import `src/`. Run them with `uv run python -m utils.<name>` from the project folder.
+
+| File | Role |
+|---|---|
+| `check_geoparquet_files.py` | Checks `geo` metadata against the data: version and encoding, CRS against the coordinates and its area of use, the bbox (including antimeridian bboxes), `geometry_types`, the `bbox` covering column, null/empty geometries, and row group size and clustering. `--deep` adds validity and ring orientation. Exit status 1 on any `MISMATCH` or `ERROR`. |
+| `print_geoparquet_crs.py` | Prints each file's name and the primary column's CRS (an absent `crs` is reported as `OGC:CRS84 (default)`). |
+| `get_unique_top_catalog_names.py` | Writes the unique first path component of a STAC Catalog's `child` hrefs to CSV. |
 
 ---
 

@@ -59,6 +59,10 @@ the file. Add `--overwrite` to replace it. The new file is written to a
 temporary name first, so the previous file is kept if the export fails.
 `--overwrite` does not apply to `--export-format duckdb` or `--catalog-only`.
 
+If DuckDB cannot read or query one configured remote layer, the runner prints
+and logs the error, continues with the remaining layers, and prints a failure
+list at the end. The process exits with status 1 when any layer failed.
+
 For manual runs and PyInstaller executable builds, see
 [PYINSTALLER.md](PYINSTALLER.md).
 

@@ -73,6 +73,7 @@ cloud_to_geoparquet/
 │   └── run_create_stac.py               STAC creator CLI (adds timing)
 ├── utils/
 │   ├── check_geoparquet_files.py        Check geo metadata CRS/bbox against geometries
+│   ├── print_geoparquet_crs.py          Print each file's CRS
 │   └── get_unique_top_catalog_names.py  Top-level names from a STAC Catalog
 ├── tests/                               pytest suite
 ├── stac_examples/                       Sample STAC GeoParquet outputs

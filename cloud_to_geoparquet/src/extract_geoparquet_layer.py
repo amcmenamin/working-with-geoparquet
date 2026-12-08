@@ -1,3 +1,11 @@
+"""Query and export one remote GeoParquet layer with DuckDB Spatial.
+
+``GeoParquetLayer`` filters a remote layer by bbox and attribute values and
+writes the result to a local GeoParquet file (1.0, 1.1 or 2.0) or a DuckDB
+table. ``finalize_geoparquet()`` edits the ``geo`` metadata that DuckDB cannot
+write itself: the 1.1 upgrade and the optional antimeridian bbox.
+"""
+
 import duckdb
 import json
 import logging
@@ -117,6 +125,7 @@ def _read_source_extent(parquet_url: str) -> tuple[float, float, float, float] |
 
 
 def _quote_identifier(name: str) -> str:
+	"""Return a double-quoted DuckDB identifier."""
 	return '"' + name.replace('"', '""') + '"'
 
 
@@ -338,6 +347,7 @@ def write_antimeridian_bbox(path: Path) -> tuple[float, float, float, float] | N
 
 
 def _read_geo_version(path: Path) -> str:
+	"""Return the ``geo`` metadata version of a local file, or ``""``."""
 	connection = duckdb.connect()
 	try:
 		connection.execute("SET enable_geoparquet_conversion = false")
@@ -370,10 +380,13 @@ def _sql_literal(value: object) -> str:
 
 
 class GeoParquetLayer:
-	"""Query a remote GeoParquet 1.1 layer with DuckDB Spatial.
+	"""Query and export a remote GeoParquet layer with DuckDB Spatial.
 
-	The layer must expose a native ``geometry`` column and a per-row ``bbox``
-	covering with ``xmin``, ``ymin``, ``xmax``, and ``ymax`` fields.
+	Bbox filters need the source to have a ``geometry`` column, a per-row
+	``bbox`` struct with ``xmin``, ``ymin``, ``xmax`` and ``ymax`` fields, and
+	longitude/latitude coordinates (see ``check_geographic_source()``).
+	Without a bbox every row is selected and only attribute filters apply.
+	Parquet exports are written as ``geoparquet_version`` (1.1 by default).
 	"""
 
 	BBOXES = NAMED_BBOX_CONFIG
@@ -429,7 +442,10 @@ class GeoParquetLayer:
 
 	@property
 	def bbox(self) -> tuple[float, float, float, float] | None:
-		"""Return the default bbox used when ``query_bbox()`` has no argument."""
+		"""Return the default bbox for ``query_bbox()`` and ``export_bbox()``.
+
+		``None`` means no spatial filter: every row is selected.
+		"""
 		return self._bbox
 
 	@bbox.setter
@@ -492,7 +508,10 @@ class GeoParquetLayer:
 	def query_bbox(
 		self, bbox: tuple[float, float, float, float] | None = None
 	) -> list[tuple[object, ...]]:
-		"""Return rows that intersect an explicit or configured default bbox."""
+		"""Return rows that intersect an explicit or configured default bbox.
+
+		With neither, returns all rows (``query_all()``).
+		"""
 		if bbox is None and self.bbox is None:
 			return self.query_all()
 		selected_bbox = self.bbox if bbox is None else bbox
@@ -534,7 +553,10 @@ class GeoParquetLayer:
 	def export_bbox(
 		self, bbox: tuple[float, float, float, float] | None = None
 	) -> tuple[Path, str]:
-		"""Export the configured or explicit bbox and return its path and SQL."""
+		"""Export the configured or explicit bbox and return its path and SQL.
+
+		With neither, exports all rows (``export_all()``).
+		"""
 		if bbox is None and self.bbox is None:
 			return self.export_all()
 		return self.export_bboxes((self.bbox if bbox is None else bbox,))
@@ -579,7 +601,11 @@ class GeoParquetLayer:
 		| list[tuple[float, float, float, float]]
 		| None,
 	) -> str:
-		"""Build the filtered SELECT used by exports and remote catalog views."""
+		"""Build the filtered SELECT used by exports and remote catalog views.
+
+		``None`` builds a SELECT with no spatial filter; an empty collection
+		of bboxes is rejected.
+		"""
 		if bboxes is not None and not bboxes:
 			raise ValueError("at least one bbox is required for export")
 
@@ -703,7 +729,12 @@ class GeoParquetLayer:
 		connection.execute("LOAD spatial")
 
 	def split_geometry_types(self, input_path: str | Path | None = None) -> tuple[Path, ...]:
-		"""Split an exported GeoParquet file into one file per geometry type."""
+		"""Split an exported GeoParquet file into one file per geometry type.
+
+		Files are named ``<stem>_<type>.parquet`` (``_null`` for null
+		geometries) and get the same GeoParquet version and antimeridian
+		handling as the export.
+		"""
 		if self.export_format != "parquet":
 			raise ValueError("geometry type splitting requires Parquet export")
 		source_path = Path(input_path) if input_path is not None else self.output_path

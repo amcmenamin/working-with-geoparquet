@@ -6,14 +6,15 @@ Default checks (one scan of the geometry column plus the Parquet footer):
 - Declared CRS against the coordinate values and the CRS area of use.
 - ``geo`` bbox against the measured extent, including antimeridian bboxes.
 - ``geometry_types`` against the geometry types and Z values present.
-- The per-row ``bbox`` covering column: declared, and enclosing every row.
+- The per-row ``bbox`` covering column: declared (GeoParquet 1.x only, since
+  2.0 readers use native statistics), and enclosing every row.
 - Null and empty geometries.
 - Row group size and spatial clustering, which control remote read cost.
 
 ``--deep`` adds geometry validity and polygon ring orientation.
 
 Usage:
-	uv run python utils/check_geoparquet_files.py C:\\Data\\temp\\nz_latest\\nztopodev
+	uv run python utils/check_geoparquet_files.py C:\\Data\\nz_latest\\nztopo
 """
 
 from __future__ import annotations
