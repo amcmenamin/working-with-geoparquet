@@ -7,6 +7,9 @@ from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
+from pyproj import CRS
+from pyproj.exceptions import CRSError
+
 try:
 	from src.configuration import Config
 	from src.named_bboxes import NamedBBoxes
@@ -35,6 +38,14 @@ NZ_BBOX_NAMES = (
 WORLD_BBOX = (-180.0, -90.0, 180.0, 90.0)
 NAMED_BBOX_CONFIG = NamedBBoxes()
 QUERY_FIELD_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# Write a west > east bbox only when it is under this fraction of the width
+# of the plain west-to-east bbox.
+ANTIMERIDIAN_WIDTH_RATIO = 0.5
+# GeoParquet versions an export can write. DuckDB writes 1.0 (V1) and 2.0
+# (V2) itself; 1.1 is DuckDB's 1.0 output with its 'geo' metadata upgraded.
+GEOPARQUET_VERSIONS = ("1.0", "1.1", "2.0")
+DEFAULT_GEOPARQUET_VERSION = "1.1"
+logger = logging.getLogger(__name__)
 
 
 class ProjectedLayerError(ValueError):
@@ -53,16 +64,15 @@ def _is_geographic_extent(extent: tuple[float, float, float, float]) -> bool:
 
 
 @lru_cache(maxsize=128)
-def _read_source_extent(parquet_url: str) -> tuple[float, float, float, float] | None:
-	"""Return the GeoParquet ``geo`` metadata bbox of the first source file.
+def _read_source_geo_column(parquet_url: str) -> dict[str, object] | None:
+	"""Return the primary column's ``geo`` metadata from the first source file.
 
-	The bbox is read from coordinates as written, so it detects projected data
-	even when the declared CRS is wrong. Returns None when the metadata cannot
-	be read or has no bbox; the caller then skips the check.
+	Returns None when the metadata cannot be read.
 	"""
 	connection = duckdb.connect()
 	try:
 		connection.execute("SET allow_asterisks_in_http_paths = true")
+		connection.execute("SET enable_geoparquet_conversion = false")
 		row = connection.execute(
 			"""
 			SELECT decode(value)
@@ -81,13 +91,263 @@ def _read_source_extent(parquet_url: str) -> tuple[float, float, float, float] |
 	try:
 		metadata = json.loads(row[0])
 		column = metadata["columns"][metadata.get("primary_column", "geometry")]
+	except (KeyError, TypeError, ValueError):
+		return None
+	return column if isinstance(column, dict) else None
+
+
+def _read_source_extent(parquet_url: str) -> tuple[float, float, float, float] | None:
+	"""Return the GeoParquet ``geo`` metadata bbox of the first source file.
+
+	The bbox is read from coordinates as written, so it detects projected data
+	even when the declared CRS is wrong. Returns None when the metadata cannot
+	be read or has no bbox; the caller then skips the check.
+	"""
+	column = _read_source_geo_column(parquet_url)
+	if column is None:
+		return None
+	try:
 		bbox = column["bbox"]
-		if len(bbox) == 6:
-			bbox = (bbox[0], bbox[1], bbox[3], bbox[4])
-		west, south, east, north = (float(value) for value in bbox)
+		if len(bbox) == 6:  # type: ignore[arg-type]
+			bbox = (bbox[0], bbox[1], bbox[3], bbox[4])  # type: ignore[index]
+		west, south, east, north = (float(value) for value in bbox)  # type: ignore[union-attr]
 	except (KeyError, TypeError, ValueError):
 		return None
 	return west, south, east, north
+
+
+def _quote_identifier(name: str) -> str:
+	return '"' + name.replace('"', '""') + '"'
+
+
+def _is_geographic_crs(column: dict[str, object]) -> bool:
+	"""Return whether GeoParquet column metadata declares a geographic CRS.
+
+	An absent ``crs`` means OGC:CRS84; an explicit null means unknown.
+	"""
+	if "crs" not in column:
+		return True
+	value = column["crs"]
+	if value is None:
+		return False
+	try:
+		return CRS.from_json_dict(value).is_geographic  # type: ignore[arg-type]
+	except (CRSError, TypeError, ValueError):
+		identifier = value.get("id") if isinstance(value, dict) else None
+		if not isinstance(identifier, dict):
+			return False
+		try:
+			return CRS.from_authority(
+				str(identifier["authority"]), str(identifier["code"])
+			).is_geographic
+		except (CRSError, KeyError, TypeError, ValueError):
+			return False
+
+
+def find_antimeridian_extent(
+	connection: duckdb.DuckDBPyConnection,
+	parquet_path: str,
+	geometry_column: str = "geometry",
+) -> tuple[float, float, float, float] | None:
+	"""Return a ``west > east`` bbox when the data wraps the antimeridian.
+
+	Longitudes are marked in 1-degree bins from each feature's x range. When
+	the largest empty run of bins lies inside (-180, 180) and the wrapped bbox
+	is much narrower than the plain one, as for mainland New Zealand plus the
+	Chatham Islands, the wrapped bbox is returned. Otherwise returns None.
+	"""
+	geometry = _quote_identifier(geometry_column)
+	pairs = connection.execute(
+		f"""
+		SELECT DISTINCT
+			floor(ST_XMin({geometry}))::INTEGER,
+			floor(ST_XMax({geometry}))::INTEGER
+		FROM read_parquet(?)
+		WHERE {geometry} IS NOT NULL AND NOT ST_IsEmpty({geometry})
+		""",
+		[parquet_path],
+	).fetchall()
+	if not pairs:
+		return None
+	occupied = [False] * 360
+	for low, high in pairs:
+		for longitude in range(max(low, -180), min(high, 179) + 1):
+			occupied[longitude + 180] = True
+
+	best_start = best_length = 0
+	start = None
+	for index in range(361):
+		empty = index < 360 and not occupied[index]
+		if empty and start is None:
+			start = index
+		elif not empty and start is not None:
+			if index - start > best_length:
+				best_start, best_length = start, index - start
+			start = None
+	# The gap must be interior: data on both sides, none beyond +/-180.
+	if best_length == 0 or best_start == 0 or best_start + best_length == 360:
+		return None
+	plain_width = max(high for _, high in pairs) + 1 - min(low for low, _ in pairs)
+	if 360 - best_length >= plain_width * ANTIMERIDIAN_WIDTH_RATIO:
+		return None
+
+	gap_low = float(best_start - 180)
+	gap_high = gap_low + best_length
+	row = connection.execute(
+		f"""
+		SELECT
+			min(ST_XMin({geometry})) FILTER (WHERE ST_XMin({geometry}) >= ?),
+			min(ST_YMin({geometry})),
+			max(ST_XMax({geometry})) FILTER (WHERE ST_XMax({geometry}) <= ?),
+			max(ST_YMax({geometry}))
+		FROM read_parquet(?)
+		WHERE {geometry} IS NOT NULL AND NOT ST_IsEmpty({geometry})
+		""",
+		[gap_high, gap_low, parquet_path],
+	).fetchone()
+	if row is None or None in row:
+		return None
+	west, south, east, north = (float(value) for value in row)
+	return west, south, east, north
+
+
+def finalize_geoparquet(
+	path: Path,
+	geoparquet_version: str,
+	antimeridian_bbox: bool = False,
+	source_column: dict[str, object] | None = None,
+) -> tuple[float, float, float, float] | None:
+	"""Rewrite DuckDB's ``geo`` metadata where DuckDB cannot write it itself.
+
+	- ``1.1``: sets version 1.1.0, declares the per-row ``bbox`` struct column
+	  as a covering, and carries ``orientation`` and ``edges`` over from the
+	  source metadata, because DuckDB only writes GeoParquet 1.0.0 and 2.0.0.
+	- ``antimeridian_bbox``: writes the file-level bbox as ``west > east`` when
+	  the data wraps 180 degrees in a geographic CRS.
+
+	``1.0`` and ``2.0`` files without an antimeridian bbox are left as DuckDB
+	wrote them. Geometries and the per-row bbox column are never changed.
+	Returns the antimeridian bbox written, if any.
+	"""
+	if geoparquet_version not in GEOPARQUET_VERSIONS:
+		raise ValueError(
+			f"geoparquet_version must be one of {', '.join(GEOPARQUET_VERSIONS)}"
+		)
+	if geoparquet_version != "1.1" and not antimeridian_bbox:
+		return None
+	connection = duckdb.connect()
+	try:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		row = connection.execute(
+			"""
+			SELECT decode(value)
+			FROM parquet_kv_metadata(?)
+			WHERE decode(key) = 'geo'
+			""",
+			[str(path)],
+		).fetchone()
+		if row is None:
+			return None
+		metadata = json.loads(row[0])
+		primary = metadata.get("primary_column", "geometry")
+		column = metadata.get("columns", {}).get(primary)
+		if not isinstance(column, dict):
+			return None
+
+		extent = None
+		if antimeridian_bbox and _is_geographic_crs(column):
+			extent = find_antimeridian_extent(connection, str(path), primary)
+			if extent is not None:
+				west, south, east, north = extent
+				bbox = column.get("bbox")
+				if isinstance(bbox, list) and len(bbox) == 6:
+					column["bbox"] = [west, south, bbox[2], east, north, bbox[5]]
+				else:
+					column["bbox"] = [west, south, east, north]
+
+		if geoparquet_version == "1.1":
+			metadata["version"] = "1.1.0"
+			schema = dict(
+				connection.execute(
+					"SELECT column_name, column_type "
+					"FROM (DESCRIBE SELECT * FROM read_parquet(?))",
+					[str(path)],
+				).fetchall()
+			)
+			bbox_type = str(schema.get("bbox", ""))
+			if bbox_type.startswith("STRUCT") and all(
+				part in bbox_type for part in ("xmin", "ymin", "xmax", "ymax")
+			):
+				column["covering"] = {
+					"bbox": {
+						key: ["bbox", key] for key in ("xmin", "ymin", "xmax", "ymax")
+					}
+				}
+			for key in ("orientation", "edges"):
+				if source_column is not None and key in source_column:
+					column[key] = source_column[key]
+		elif extent is None:
+			return None
+
+		# GEOPARQUET_VERSION 'NONE' stops DuckDB writing its own 'geo' key.
+		# GeoParquet 1.x keeps WKB in a plain BYTE_ARRAY column; 2.0 keeps
+		# DuckDB's native Parquet GEOMETRY type and its row group statistics.
+		native_geometry = str(metadata.get("version", "")).startswith("2.")
+		quoted_primary = _quote_identifier(primary)
+		select = (
+			"SELECT *"
+			if native_geometry
+			else f"SELECT * REPLACE (ST_AsWKB({quoted_primary}) AS {quoted_primary})"
+		)
+		temporary_path = path.with_name(f".{path.name}.geo.tmp")
+		escaped_path = str(path).replace("'", "''")
+		escaped_temporary_path = str(temporary_path).replace("'", "''")
+		escaped_geo = json.dumps(metadata).replace("'", "''")
+		try:
+			connection.execute(
+				f"""
+				COPY (
+					{select} FROM read_parquet('{escaped_path}')
+				) TO '{escaped_temporary_path}' (
+					FORMAT PARQUET,
+					COMPRESSION ZSTD,
+					GEOPARQUET_VERSION 'NONE',
+					KV_METADATA {{geo: '{escaped_geo}'}}
+				)
+				"""
+			)
+			temporary_path.replace(path)
+		finally:
+			temporary_path.unlink(missing_ok=True)
+	finally:
+		connection.close()
+	if extent is not None:
+		logger.info("Wrote antimeridian bbox %s to %s", extent, path)
+	return extent
+
+
+def write_antimeridian_bbox(path: Path) -> tuple[float, float, float, float] | None:
+	"""Rewrite only the ``geo`` bbox as ``west > east`` when the data wraps.
+
+	The file keeps its GeoParquet version and other metadata. Returns the bbox
+	written, if any.
+	"""
+	version = "2.0" if _read_geo_version(path).startswith("2.") else "1.0"
+	return finalize_geoparquet(path, version, antimeridian_bbox=True)
+
+
+def _read_geo_version(path: Path) -> str:
+	connection = duckdb.connect()
+	try:
+		connection.execute("SET enable_geoparquet_conversion = false")
+		row = connection.execute(
+			"SELECT decode(value) FROM parquet_kv_metadata(?) WHERE decode(key) = 'geo'",
+			[str(path)],
+		).fetchone()
+	finally:
+		connection.close()
+	return "" if row is None else str(json.loads(row[0]).get("version", ""))
 
 
 def _sql_literal(value: object) -> str:
@@ -136,6 +396,8 @@ class GeoParquetLayer:
 		export_format: str = "parquet",
 		database_path: str | Path | None = None,
 		parquet_url: str | None = None,
+		antimeridian_bbox: bool = False,
+		geoparquet_version: str = DEFAULT_GEOPARQUET_VERSION,
 	) -> None:
 		self.url_path = url_path.rstrip("/")
 		self.layer_name = layer_name
@@ -144,6 +406,13 @@ class GeoParquetLayer:
 		self.theme = theme
 		self.url_data_path = url_data_path
 		self._parquet_url = parquet_url
+		self.antimeridian_bbox = antimeridian_bbox
+		if geoparquet_version not in GEOPARQUET_VERSIONS:
+			raise ValueError(
+				f"geoparquet_version must be one of {', '.join(GEOPARQUET_VERSIONS)}"
+			)
+		self.geoparquet_version = geoparquet_version
+		self.written_antimeridian_bbox: tuple[float, float, float, float] | None = None
 		for field, _ in query:
 			if not QUERY_FIELD_PATTERN.fullmatch(field):
 				raise ValueError(f"query field must be a simple identifier: {field!r}")
@@ -357,12 +626,19 @@ class GeoParquetLayer:
 			escaped_temporary_path = str(temporary_path).replace("'", "''")
 			export_query = (
 				f"COPY ({select_query}) TO '{escaped_temporary_path}' "
-				"(FORMAT PARQUET, COMPRESSION ZSTD)"
+				f"(FORMAT PARQUET, COMPRESSION ZSTD{self._geoparquet_copy_option()})"
 			)
 			connection = duckdb.connect()
 			try:
 				self._configure_connection(connection)
 				connection.execute(export_query)
+				connection.close()
+				self.written_antimeridian_bbox = finalize_geoparquet(
+					temporary_path,
+					self.geoparquet_version,
+					self.antimeridian_bbox,
+					self._source_geo_column(),
+				)
 				try:
 					temporary_path.replace(self.output_path)
 				except PermissionError:
@@ -399,6 +675,25 @@ class GeoParquetLayer:
 		finally:
 			connection.close()
 		return self.output_path, export_query
+
+	def _geoparquet_copy_option(self) -> str:
+		"""Return the COPY option for the GeoParquet version DuckDB writes.
+
+		1.0 and 1.1 both use DuckDB's default V1 writer (1.1 is upgraded by
+		``finalize_geoparquet``). 2.0 uses the V2 writer, which stores the
+		CRS and per-row-group bbox statistics in the native Parquet GEOMETRY
+		type. The per-row ``bbox`` column is kept, as it is selected.
+		"""
+		return ", GEOPARQUET_VERSION 'V2'" if self.geoparquet_version == "2.0" else ""
+
+	def _source_geo_column(self) -> dict[str, object] | None:
+		"""Return the source ``geo`` column metadata, when a 1.1 upgrade needs it."""
+		if self.geoparquet_version != "1.1":
+			return None
+		try:
+			return _read_source_geo_column(self.parquet_url)
+		except ValueError:
+			return None
 
 	@staticmethod
 	def _configure_connection(connection: duckdb.DuckDBPyConnection) -> None:
@@ -445,9 +740,15 @@ class GeoParquetLayer:
 				copy_query = (
 					f"COPY (SELECT * FROM read_parquet('{escaped_source_path}') "
 					f"WHERE {where_clause}) TO '{escaped_output_path}' "
-					"(FORMAT PARQUET, COMPRESSION ZSTD)"
+					f"(FORMAT PARQUET, COMPRESSION ZSTD{self._geoparquet_copy_option()})"
 				)
 				connection.execute(copy_query)
+				finalize_geoparquet(
+					geometry_output_path,
+					self.geoparquet_version,
+					self.antimeridian_bbox,
+					self._source_geo_column(),
+				)
 				output_paths.append(geometry_output_path)
 			return tuple(output_paths)
 		finally:

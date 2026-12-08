@@ -76,6 +76,7 @@ def _fake_layer(
 			self.bbox = (174.0, -42.0, 175.0, -41.0)
 			self.output_table_name = layer_name
 			self.parquet_url = "https://example.test/airport.parquet"
+			self.written_antimeridian_bbox = None
 			export_folder = Path(str(kwargs["export_folder"]))
 			self.output_path = export_folder / "nztopodev" / f"{layer_name}.parquet"
 			created.append(self)
@@ -153,3 +154,46 @@ def test_projected_layer_is_skipped_and_run_continues(
 	assert "Skipped nz_topo50_grid: nz_topo50_grid is projected" in captured.err
 	assert "Skipped 1 projected layer(s)" in captured.err
 	assert "Exported airport" in captured.out
+
+
+def test_antimeridian_bbox_is_rejected_without_geoparquet_export(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	for extra in (
+		["--export-format", "duckdb", "--database-path", "out.duckdb"],
+		["--catalog-only"],
+		["--catalog-folder", "."],
+	):
+		monkeypatch.setattr(
+			"sys.argv",
+			["run_extract_geoparquet", "--antimeridian-bbox", *extra],
+		)
+		with pytest.raises(SystemExit):
+			run_extract.parse_arguments()
+
+
+def test_geoparquet_version_defaults_to_1_1(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr("sys.argv", ["run_extract_geoparquet"])
+	assert run_extract.parse_arguments().geoparquet_version == "1.1"
+
+	monkeypatch.setattr(
+		"sys.argv", ["run_extract_geoparquet", "--geoparquet-version", "2.0"]
+	)
+	assert run_extract.parse_arguments().geoparquet_version == "2.0"
+
+
+def test_geoparquet_version_is_rejected_without_geoparquet_export(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	for extra in (
+		["--export-format", "duckdb", "--database-path", "out.duckdb"],
+		["--catalog-only"],
+		["--catalog-folder", "."],
+		["--geoparquet-version", "1.2"],
+	):
+		arguments = ["run_extract_geoparquet", *extra]
+		if "1.2" not in extra:
+			arguments += ["--geoparquet-version", "1.0"]
+		monkeypatch.setattr("sys.argv", arguments)
+		with pytest.raises(SystemExit):
+			run_extract.parse_arguments()

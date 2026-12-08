@@ -9,6 +9,8 @@ from pathlib import Path
 try:
 	from src.configuration import Config
 	from src.extract_geoparquet_layer import (
+		DEFAULT_GEOPARQUET_VERSION,
+		GEOPARQUET_VERSIONS,
 		WORLD_BBOX,
 		GeoParquetLayer,
 		ProjectedLayerError,
@@ -18,6 +20,8 @@ try:
 except ModuleNotFoundError:
 	from configuration import Config
 	from extract_geoparquet_layer import (
+		DEFAULT_GEOPARQUET_VERSION,
+		GEOPARQUET_VERSIONS,
 		WORLD_BBOX,
 		GeoParquetLayer,
 		ProjectedLayerError,
@@ -142,6 +146,26 @@ def parse_arguments() -> argparse.Namespace:
 		help="Split each exported file into one additional file per geometry type.",
 	)
 	parser.add_argument(
+		"--geoparquet-version",
+		choices=GEOPARQUET_VERSIONS,
+		help=(
+			"GeoParquet version to write (default: "
+			f"{DEFAULT_GEOPARQUET_VERSION}). 1.0 is DuckDB's own output. 1.1 "
+			"upgrades it with a bbox covering declaration so other readers can "
+			"skip row groups. 2.0 stores the CRS and row group bbox statistics "
+			"in the native Parquet GEOMETRY type; the bbox column is kept."
+		),
+	)
+	parser.add_argument(
+		"--antimeridian-bbox",
+		action="store_true",
+		help=(
+			"Write the GeoParquet 'geo' bbox as west > east when the data wraps "
+			"the antimeridian, such as mainland New Zealand plus the Chatham "
+			"Islands. Only the file-level bbox changes."
+		),
+	)
+	parser.add_argument(
 		"--create-catalog",
 		"--catalog",
 		action="store_true",
@@ -216,6 +240,20 @@ def parse_arguments() -> argparse.Namespace:
 		parser.error("--catalog-only requires --export-format parquet")
 	if arguments.catalog_only and arguments.create_catalog:
 		parser.error("--catalog-only cannot be combined with --create-catalog")
+	if arguments.antimeridian_bbox and (
+		arguments.export_format == "duckdb"
+		or arguments.catalog_only
+		or arguments.catalog_folder is not None
+	):
+		parser.error("--antimeridian-bbox applies to GeoParquet exports only")
+	if arguments.geoparquet_version is not None and (
+		arguments.export_format == "duckdb"
+		or arguments.catalog_only
+		or arguments.catalog_folder is not None
+	):
+		parser.error("--geoparquet-version applies to GeoParquet exports only")
+	if arguments.geoparquet_version is None:
+		arguments.geoparquet_version = DEFAULT_GEOPARQUET_VERSION
 	if arguments.catalog_only and arguments.split_geometry_types:
 		parser.error("--catalog-only cannot be combined with --split-geometry-types")
 	if arguments.catalog_folder is not None:
@@ -347,6 +385,8 @@ def main() -> None:
 				output_suffix=output_suffix,
 				export_format=arguments.export_format,
 				database_path=arguments.database_path,
+				antimeridian_bbox=arguments.antimeridian_bbox,
+				geoparquet_version=arguments.geoparquet_version,
 			)
 			if bbox is None:
 				catalog_extents = (CatalogExtent("ALL", WORLD_BBOX),)
@@ -412,6 +452,11 @@ def main() -> None:
 				)
 			else:
 				print(f"Exported {layer_name} to {output_path}")
+			if layer.written_antimeridian_bbox is not None:
+				print(
+					f"Wrote antimeridian bbox for {layer_name}: "
+					+ ",".join(f"{value:.10g}" for value in layer.written_antimeridian_bbox)
+				)
 			logger.info("Export SQL for %s:\n%s", layer_name, copy_query)
 			catalog = (
 				GeoParquetCatalog(output_path.parent / "catalog.duckdb")

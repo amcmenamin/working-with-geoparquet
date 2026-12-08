@@ -45,7 +45,7 @@ Write the unique first path component from each root Catalog `child` href to
 a CSV file:
 
 ```powershell
-uv run python -m src.get_unique_top_catalog_names `
+uv run python -m utils.get_unique_top_catalog_names `
   https://nz-imagery.s3.ap-southeast-2.amazonaws.com/catalog.json `
   exports\nz_imagery_top_catalog_names.csv
 ```
@@ -71,6 +71,9 @@ cloud_to_geoparquet/
 │   ├── run_extract_geoparquet.py        Extractor CLI
 │   ├── run_extract_stac_geoparquet.py   Extract the layers listed in a STAC GeoParquet file
 │   └── run_create_stac.py               STAC creator CLI (adds timing)
+├── utils/
+│   ├── check_geoparquet_files.py        Check geo metadata CRS/bbox against geometries
+│   └── get_unique_top_catalog_names.py  Top-level names from a STAC Catalog
 ├── tests/                               pytest suite
 ├── stac_examples/                       Sample STAC GeoParquet outputs
 ├── Dockerfile                           Container image for the extractor
@@ -117,7 +120,7 @@ Export with DuckDB `COPY` (Zstandard compression):
 
 ```python
 output, copy_sql = airports.export_bbox()
-print(output)    # exports/nztopodev/airport.parquet
+print(output)    # exports/nztopo/airport.parquet
 print(copy_sql)  # the full DuckDB COPY command
 
 output, copy_sql = airports.export_new_zealand()      # all NZ_BBOXES in one file

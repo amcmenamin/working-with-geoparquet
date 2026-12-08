@@ -25,14 +25,14 @@ Note: Overture also has its own download tools and library: See: https://github.
 When no configuration options are supplied, the runner uses:
 
 - Layer configuration: `nztopo`
-- URL data path: `nztopodev`
+- URL data path: `nztopo`
 - Layer file: `src/config/nztopo_layers.yml`
 - URL file: `src/config/url_data_paths.yml`
 - Layers: `airport` and `building_point`
 - Export folder: `exports`
 - Extents: unrestricted unless a bbox or extent is supplied
 
-The current `nztopodev` URL is stored in `url_data_paths.yml`, rather than in
+The current `nztopo` URL is stored in `url_data_paths.yml`, rather than in
 the Python source. When `GeoParquetLayer` is used directly from Python, its
 default bbox is `NZ_MAINLAND`.
 
@@ -79,7 +79,7 @@ This creates `airport` and `building_point` tables. Inspect the database with
 the DuckDB Python API:
 
 ```powershell
-uv run python -c "import duckdb; connection = duckdb.connect(r'C:\Temp\exports\nztopo.duckdb'); print(connection.execute('SHOW TABLES').fetchall())"
+uv run python -c "import duckdb; connection = duckdb.connect(r'C:\data\exports\nztopo.duckdb'); print(connection.execute('SHOW TABLES').fetchall())"
 ```
 
 Add another layer to the same database by reusing the database path:
@@ -89,7 +89,7 @@ uv run python -m src.run_extract_geoparquet `
   --layer-names coastline `
   --bbox-name CHATHAM_ISLANDS `
   --export-format duckdb `
-  --database-path C:\Temp\exports\nztopo.duckdb
+  --database-path C:\data\exports\nztopo.duckdb
 ```
 
 Each layer is created as a table named after the layer. If the database already
@@ -159,13 +159,13 @@ HTTP or S3 GeoParquet source and no local Parquet export is required:
 ```powershell
 uv run python -m src.run_extract_geoparquet `
   --catalog-only `
-  --export-folder C:\Temp\geoparquet-catalog
+  --export-folder C:\data\geoparquet-catalog
 ```
 
 The default command creates:
 
 ```text
-C:\Temp\geoparquet-catalog\nztopodev\catalog.duckdb
+C:\data\geoparquet-catalog\nztopo\catalog.duckdb
 ```
 
 It creates `airport` and `building_point` views using the configured remote
@@ -179,12 +179,12 @@ Catalog every layer in a layer configuration, with no spatial filter:
 uv run python -m src.run_extract_geoparquet `
   --layer-config src/config/nztopo_layers.yml `
   --catalog-only `
-  --export-folder C:\Temp\geoparquet-catalog
+  --export-folder C:\data\geoparquet-catalog
 ```
 
-The views read the HTTPS `nztopodev` URLs directly, and the catalog is written
-to `C:\Temp\geoparquet-catalog
-ztopodev\catalog.duckdb`. The `nztopodev`
+The views read the HTTPS `nztopo` URLs directly, and the catalog is written
+to `C:\data\geoparquet-catalog
+ztopodev\catalog.duckdb`. The `nztopo`
 subfolder is the `--url-data-path` key, so it is always added beneath
 `--export-folder`.
 
@@ -216,13 +216,13 @@ exist locally:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
-  --catalog-folder C:\Data\temp\topographic-data-dev-67-full
+  --catalog-folder C:\Data\export
 ```
 
 This creates:
 
 ```text
-C:\Data\temp\topographic-data-dev-67-full\catalog.duckdb
+C:\Data\export\catalog.duckdb
 ```
 
 Every top-level `*.parquet` file becomes a view named from its file stem. For
@@ -300,7 +300,7 @@ URL bases and relative data path templates are defined in
 `src/config/url_data_paths.yml`:
 
 ```yaml
-nztopodev:
+nztopo:
   url: https://d1jzh93b1t1cv.cloudfront.net/data
   data_path: "{layer_name}/latest/{layer_name}.parquet"
 overture:
@@ -309,14 +309,14 @@ overture:
 ```
 
 The extractor combines `url` and `data_path` to form the full remote path. The
-default is `nztopodev`. Select the configured source with
+default is `nztopo`. Select the configured source with
 `--url-data-path`:
 
 ```powershell
-# nztopodev
+# nztopo
 uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
-  --url-data-path nztopodev
+  --url-data-path nztopo
 
 # overture S3
 uv run python -m src.run_extract_geoparquet `
@@ -431,6 +431,73 @@ as `buildings_point.parquet` and `buildings_polygon.parquet`. Null geometries
 are retained in `buildings_null.parquet`, and the original mixed export is not
 removed.
 
+## GeoParquet Version
+
+Use `--geoparquet-version` to choose the GeoParquet metadata written with each
+export. The default is `1.1`.
+
+| Value | Output | Notes |
+| --- | --- | --- |
+| `1.0` | DuckDB's own GeoParquet 1.0.0 output | The `bbox` column is written but not declared, so only readers that know its name can use it. |
+| `1.1` (default) | GeoParquet 1.1.0 | DuckDB's 1.0.0 output with the `bbox` column declared as a `covering`, and `orientation` and `edges` copied from the source. Readers such as GDAL/QGIS and GeoPandas can use the covering to skip row groups. |
+| `2.0` | GeoParquet 2.0.0 | DuckDB's `GEOPARQUET_VERSION 'V2'` writer. The CRS and a bbox per row group are stored in the native Parquet `GEOMETRY` type. The `bbox` column is still written, so 1.x readers can use it. |
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --layer-names road_line `
+  --geoparquet-version 2.0
+```
+
+DuckDB cannot write GeoParquet 1.1 directly. For `1.1`, each export is
+written by DuckDB and then copied once locally with the upgraded `geo`
+metadata; geometries and other columns are unchanged. This adds a local write
+per file, which is noticeable only for very large layers such as `contour`.
+Use `1.0` to skip it. Support for GeoParquet 2.0 and the native Parquet
+`GEOMETRY` type is newer, so test `2.0` output in the tools that will read it.
+
+The option applies to GeoParquet exports and `--split-geometry-types` files.
+It cannot be combined with `--export-format duckdb`, `--catalog-only` or
+`--catalog-folder`. `src.run_extract_stac_geoparquet` accepts the same option.
+
+## Antimeridian Bbox
+
+Layers that include the Chatham Islands (about -176.5 degrees) and mainland
+New Zealand (about 166 to 178.5 degrees) get a GeoParquet `geo` bbox such as
+`-176.82,-46.91,178.54,-34.42`. Read west to east, that spans about 355
+degrees of longitude, so readers treat the file as covering almost the whole
+world.
+
+Add `--antimeridian-bbox` to write the bbox as `west > east`, which crosses
+180 degrees and spans only the data:
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --layer-names airport `
+  --antimeridian-bbox
+```
+
+```text
+Exported airport to exports
+ztopodevirport.parquet
+Wrote antimeridian bbox for airport: 167.6368324,-46.90131874,-176.4462348,-35.06312295
+```
+
+Only the file-level `geo` bbox changes. Geometries and the per-row `bbox`
+column are unchanged, so bbox filtering is not affected. It works with every
+`--geoparquet-version`, and a `2.0` file keeps its native geometry type. The bbox is written
+only when the CRS is geographic and the wrapped bbox is less than half the
+width of the plain one; other files are left as they are. Files created by
+`--split-geometry-types` are handled the same way.
+
+The flag is opt-in because some readers do not support `west > east`
+bboxes. Test the output in the tools that will read it. `--catalog-folder`
+records the plain extent for these files, calculated from the geometries.
+The flag applies to GeoParquet exports only, not `--export-format duckdb`,
+`--catalog-only` or `--catalog-folder`.
+
+`utils/check_geoparquet_files.py` reports layers that would benefit, and
+validates bboxes that cross the antimeridian.
+
 ## Named Bboxes
 
 Named bboxes are defined in `src/config/nz_names_bboxes.yml`.
@@ -494,7 +561,7 @@ non-null geometry in a GeoPackage layer:
 ```powershell
 uv run python -m src.run_extract_geoparquet `
   --layer-names airport `
-  --extent-geopackage C:\Temp\exports\study_areas\study_areas.gpkg `
+  --extent-geopackage C:\data\exports\study_areas\study_areas.gpkg `
   --extent-layer study_area
 ```
 
@@ -519,13 +586,13 @@ uv run python -m src.run_extract_geoparquet `
   --theme base `
   --url-data-path overture `
   --release-date 2026-09-23.1 `
-  --extent-geopackage C:\Temp\exports\study_areas\study_areas.gpkg `
+  --extent-geopackage C:\data\exports\study_areas\study_areas.gpkg `
   --extent-layer study_areas `
-  --export-folder C:\Temp\exports\overture_land_cover
+  --export-folder C:\data\exports\overture_land_cover
 ```
 
 This writes numbered outputs such as
-`C:\Temp\exports\overture_land_cover\overture\land_cover_1.parquet`.
+`C:\data\exports\overture_land_cover\overture\land_cover_1.parquet`.
 The remote source resolves to
 `release/2026-09-23.1/theme=base/type=land_cover/*`.
 
@@ -645,8 +712,8 @@ Run one layer for the Chatham Islands using the default NZ URL configuration:
 uv run python -m src.run_extract_geoparquet `
   --layer-names island `
   --bbox-name CHATHAM_ISLANDS `
-  --url-data-path nztopodev `
-  --export-folder C:\temp\exports
+  --url-data-path nztopo `
+  --export-folder C:\data\exports
 ```
 
 Run all layers from the NZ layer configuration for the Chatham Islands:
@@ -655,8 +722,8 @@ Run all layers from the NZ layer configuration for the Chatham Islands:
 uv run python -m src.run_extract_geoparquet `
   --layer-config src/config/nztopo_layers.yml `
   --bbox-name CHATHAM_ISLANDS `
-  --url-data-path nztopodev `
-  --export-folder C:\temp\exports
+  --url-data-path nztopo `
+  --export-folder C:\data\exports
 ```
 
 Run all configured layers without a spatial filter:
@@ -664,8 +731,8 @@ Run all configured layers without a spatial filter:
 ```powershell
 uv run python -m src.run_extract_geoparquet `
   --layer-config src/config/nztopo_layers.yml `
-  --url-data-path nztopodev `
-  --export-folder C:\temp\exports
+  --url-data-path nztopo `
+  --export-folder C:\data\exports
 ```
 
 Run the Overture buildings layer for the Hamilton urban area from S3:
@@ -676,7 +743,7 @@ uv run python -m src.run_extract_geoparquet `
   --bbox-name HAMILTON_URBAN_AREA `
   --url-data-path overture `
   --release-date 2026-09-23.1 `
-  --export-folder C:\temp\exports
+  --export-folder C:\data\exports
 ```
 
 The `building` layer resolves to the Overture `buildings` theme. Replace the
@@ -691,8 +758,8 @@ Run one layer for the Chatham Islands:
 uv run python -m src.run_extract_geoparquet ^
   --layer-names island ^
   --bbox-name CHATHAM_ISLANDS ^
-  --url-data-path nztopodev ^
-  --export-folder C:\temp\exports
+  --url-data-path nztopo ^
+  --export-folder C:\data\exports
 ```
 
 Run all configured layers for the Chatham Islands:
@@ -701,8 +768,8 @@ Run all configured layers for the Chatham Islands:
 uv run python -m src.run_extract_geoparquet ^
   --layer-config src/config/nztopo_layers.yml ^
   --bbox-name CHATHAM_ISLANDS ^
-  --url-data-path nztopodev ^
-  --export-folder C:\temp\exports
+  --url-data-path nztopo ^
+  --export-folder C:\data\exports
 ```
 
 Run all configured layers without a spatial filter:
@@ -710,8 +777,8 @@ Run all configured layers without a spatial filter:
 ```cmd
 uv run python -m src.run_extract_geoparquet ^
   --layer-config src/config/nztopo_layers.yml ^
-  --url-data-path nztopodev ^
-  --export-folder C:\temp\exports
+  --url-data-path nztopo ^
+  --export-folder C:\data\exports
 ```
 
 Run the Overture buildings layer for the Hamilton urban area from S3:
@@ -722,7 +789,7 @@ uv run python -m src.run_extract_geoparquet ^
   --bbox-name HAMILTON_URBAN_AREA ^
   --url-data-path overture ^
   --release-date 2026-09-23.1 ^
-  --export-folder C:\temp\exports
+  --export-folder C:\data\exports
 ```
 
 The same commands can be run from Linux or macOS shells. Bash uses `\` for
@@ -734,7 +801,7 @@ Run all configured layers for the Chatham Islands:
 uv run python -m src.run_extract_geoparquet \
   --layer-config src/config/nztopo_layers.yml \
   --bbox-name CHATHAM_ISLANDS \
-  --url-data-path nztopodev \
+  --url-data-path nztopo \
   --export-folder /tmp/geoparquet-exports
 ```
 
@@ -743,7 +810,7 @@ Run all configured layers without a spatial filter:
 ```bash
 uv run python -m src.run_extract_geoparquet \
   --layer-config src/config/nztopo_layers.yml \
-  --url-data-path nztopodev \
+  --url-data-path nztopo \
   --export-folder /tmp/geoparquet-exports
 ```
 

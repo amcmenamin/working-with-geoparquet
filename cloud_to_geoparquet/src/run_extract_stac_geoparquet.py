@@ -10,10 +10,18 @@ from urllib.parse import urlsplit
 import duckdb
 
 try:
-	from src.extract_geoparquet_layer import GeoParquetLayer
+	from src.extract_geoparquet_layer import (
+		DEFAULT_GEOPARQUET_VERSION,
+		GEOPARQUET_VERSIONS,
+		GeoParquetLayer,
+	)
 	from src.run_extract_geoparquet import parse_extent
 except ModuleNotFoundError:
-	from extract_geoparquet_layer import GeoParquetLayer
+	from extract_geoparquet_layer import (
+		DEFAULT_GEOPARQUET_VERSION,
+		GEOPARQUET_VERSIONS,
+		GeoParquetLayer,
+	)
 	from run_extract_geoparquet import parse_extent
 
 
@@ -213,6 +221,17 @@ def parse_arguments() -> argparse.Namespace:
 		help="Explicit CRS84 bbox to export.",
 	)
 	parser.add_argument(
+		"--geoparquet-version",
+		choices=GEOPARQUET_VERSIONS,
+		default=DEFAULT_GEOPARQUET_VERSION,
+		help="GeoParquet version to write (default: %(default)s).",
+	)
+	parser.add_argument(
+		"--antimeridian-bbox",
+		action="store_true",
+		help="Write the 'geo' bbox as west > east when the data wraps 180 degrees.",
+	)
+	parser.add_argument(
 		"--overwrite",
 		action="store_true",
 		help=(
@@ -260,6 +279,8 @@ def main() -> None:
 			export_folder=export_folder,
 			url_data_path="",
 			parquet_url=selected_layer.href,
+			antimeridian_bbox=arguments.antimeridian_bbox,
+			geoparquet_version=arguments.geoparquet_version,
 		)
 		if layer.output_path.exists() and not arguments.overwrite:
 			raise FileExistsError(

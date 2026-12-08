@@ -324,17 +324,23 @@ class GeoParquetCatalog:
 			bbox = geometry_metadata.get("bbox")
 			if bbox is not None:
 				if len(bbox) == 4:
-					return tuple(float(value) for value in bbox)
-				if len(bbox) == 6:
-					return (
+					extent = tuple(float(value) for value in bbox)
+				elif len(bbox) == 6:
+					extent = (
 						float(bbox[0]),
 						float(bbox[1]),
 						float(bbox[3]),
 						float(bbox[4]),
 					)
-				raise ValueError(
-					f"Unsupported GeoParquet bbox: {parquet_path}"
-				)
+				else:
+					raise ValueError(
+						f"Unsupported GeoParquet bbox: {parquet_path}"
+					)
+				# A west > east bbox crosses the antimeridian. The extents
+				# table stores plain west <= east boxes, so fall through and
+				# calculate the plain extent from the geometries instead.
+				if extent[0] <= extent[2]:
+					return extent
 			if not isinstance(primary_column, str) or not primary_column:
 				raise ValueError(
 					f"GeoParquet primary geometry column not found: {parquet_path}"

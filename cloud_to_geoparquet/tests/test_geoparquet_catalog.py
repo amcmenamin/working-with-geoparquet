@@ -220,3 +220,29 @@ def test_catalog_registers_existing_geoparquet_folder_without_downloads(
 			("rivers", "RIVERS_EXTENT"),
 			("roads", "ROADS_EXTENT"),
 		]
+
+
+def test_catalog_stores_plain_extent_for_antimeridian_bbox(tmp_path: Path) -> None:
+	from src.extract_geoparquet_layer import write_antimeridian_bbox
+
+	with duckdb.connect() as connection:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute(
+			"""
+			COPY (
+				SELECT ST_Point(x, y) AS geometry
+				FROM (VALUES (172.0, -41.0), (174.0, -43.0), (-176.5, -44.0))
+					AS rows(x, y)
+			) TO ? (FORMAT PARQUET)
+			""",
+			[str(tmp_path / "chathams.parquet")],
+		)
+	assert write_antimeridian_bbox(tmp_path / "chathams.parquet") is not None
+
+	GeoParquetCatalog(tmp_path / "catalog.duckdb").register_folder(tmp_path)
+
+	with duckdb.connect(str(tmp_path / "catalog.duckdb")) as connection:
+		assert connection.execute(
+			"SELECT west, south, east, north FROM extents"
+		).fetchone() == (-176.5, -44.0, 174.0, -41.0)

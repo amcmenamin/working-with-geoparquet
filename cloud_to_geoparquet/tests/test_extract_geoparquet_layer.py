@@ -1,11 +1,16 @@
 import argparse
+import json
 from pathlib import Path
 
 import duckdb
 import pytest
 
 import src.run_extract_geoparquet as run_extract
-from src.extract_geoparquet_layer import GeoParquetLayer, ProjectedLayerError
+from src.extract_geoparquet_layer import (
+	GeoParquetLayer,
+	ProjectedLayerError,
+	finalize_geoparquet,
+)
 
 
 def _write_layer(path: Path) -> None:
@@ -239,3 +244,236 @@ def test_geographic_layer_passes_projection_check(tmp_path: Path) -> None:
 	_write_layer(source_path)
 
 	_layer(source_path, ()).check_geographic_source()
+
+
+def _write_points(path: Path, points: tuple[tuple[float, float], ...]) -> None:
+	"""Write lon/lat points with a bbox column; DuckDB writes the 'geo' key."""
+	values = ", ".join(f"({x}, {y})" for x, y in points)
+	with duckdb.connect() as connection:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute(
+			f"""
+			COPY (
+				SELECT
+					ST_Point(x, y) AS geometry,
+					{{'xmin': x, 'ymin': y, 'xmax': x, 'ymax': y}} AS bbox
+				FROM (VALUES {values}) AS rows(x, y)
+			) TO ? (FORMAT PARQUET)
+			""",
+			[str(path)],
+		)
+
+
+def _geo_bbox(path: Path) -> list[float]:
+	with duckdb.connect() as connection:
+		rows = connection.execute(
+			"""
+			SELECT decode(value) FROM parquet_kv_metadata(?)
+			WHERE decode(key) = 'geo'
+			""",
+			[str(path)],
+		).fetchall()
+	assert len(rows) == 1, "expected exactly one 'geo' key"
+	metadata = json.loads(rows[0][0])
+	return metadata["columns"]["geometry"]["bbox"]
+
+
+# Mainland New Zealand plus the Chatham Islands, east of 180 degrees.
+CHATHAMS_POINTS = ((172.0, -41.0), (174.0, -43.0), (-176.5, -44.0))
+
+
+def _export(
+	tmp_path: Path,
+	points: tuple[tuple[float, float], ...],
+	antimeridian_bbox: bool,
+	geoparquet_version: str = "1.1",
+) -> GeoParquetLayer:
+	source_path = tmp_path / "source.parquet"
+	_write_points(source_path, points)
+	layer = GeoParquetLayer(
+		"",
+		"points",
+		bbox=None,
+		export_folder=tmp_path,
+		url_data_path="local",
+		parquet_url=str(source_path),
+		antimeridian_bbox=antimeridian_bbox,
+		geoparquet_version=geoparquet_version,
+	)
+	layer.export_bbox()
+	return layer
+
+
+def test_antimeridian_bbox_is_written_when_requested(tmp_path: Path) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, antimeridian_bbox=True)
+
+	assert layer.written_antimeridian_bbox == (172.0, -44.0, -176.5, -41.0)
+	assert _geo_bbox(layer.output_path) == [172.0, -44.0, -176.5, -41.0]
+	with duckdb.connect() as connection:
+		connection.execute("LOAD spatial")
+		assert connection.execute(
+			"SELECT count(*), min(bbox.xmin), max(bbox.xmax) FROM read_parquet(?)",
+			[str(layer.output_path)],
+		).fetchone() == (3, -176.5, 174.0)
+		assert connection.execute(
+			"SELECT type, logical_type FROM parquet_schema(?) WHERE name = 'geometry'",
+			[str(layer.output_path)],
+		).fetchone() == ("BYTE_ARRAY", None)
+	assert sorted(path.name for path in layer.output_path.parent.iterdir()) == [
+		"points.parquet"
+	]
+
+
+def test_antimeridian_bbox_is_not_written_by_default(tmp_path: Path) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, antimeridian_bbox=False)
+
+	assert layer.written_antimeridian_bbox is None
+	assert _geo_bbox(layer.output_path) == [-176.5, -44.0, 174.0, -41.0]
+
+
+def test_antimeridian_bbox_leaves_data_that_does_not_wrap(tmp_path: Path) -> None:
+	points = ((172.0, -41.0), (174.0, -43.0))
+	layer = _export(tmp_path, points, antimeridian_bbox=True)
+
+	assert layer.written_antimeridian_bbox is None
+	assert _geo_bbox(layer.output_path) == [172.0, -43.0, 174.0, -41.0]
+
+
+def test_antimeridian_bbox_is_written_to_split_geometry_files(tmp_path: Path) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, antimeridian_bbox=True)
+
+	(split_path,) = layer.split_geometry_types()
+
+	assert split_path.name == "points_point.parquet"
+	assert _geo_bbox(split_path) == [172.0, -44.0, -176.5, -41.0]
+
+
+def _geo_metadata(path: Path) -> dict:
+	with duckdb.connect() as connection:
+		connection.execute("SET enable_geoparquet_conversion = false")
+		rows = connection.execute(
+			"SELECT decode(value) FROM parquet_kv_metadata(?) WHERE decode(key) = 'geo'",
+			[str(path)],
+		).fetchall()
+	assert len(rows) == 1, "expected exactly one 'geo' key"
+	return json.loads(rows[0][0])
+
+
+def _geometry_layout(path: Path) -> tuple[str, int, bool]:
+	"""Return the geometry logical type, row groups with geo stats, bbox column."""
+	with duckdb.connect() as connection:
+		logical_type = connection.execute(
+			"SELECT logical_type FROM parquet_schema(?) WHERE name = 'geometry'",
+			[str(path)],
+		).fetchone()[0]
+		geo_stats = connection.execute(
+			"""
+			SELECT count(*) FROM parquet_metadata(?)
+			WHERE path_in_schema = 'geometry' AND geo_bbox IS NOT NULL
+			""",
+			[str(path)],
+		).fetchone()[0]
+		bbox_column = connection.execute(
+			"SELECT count(*) FROM parquet_schema(?) WHERE name = 'bbox'",
+			[str(path)],
+		).fetchone()[0]
+	return str(logical_type), geo_stats, bool(bbox_column)
+
+
+def test_geoparquet_1_0_export_is_duckdb_output(tmp_path: Path) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, False, geoparquet_version="1.0")
+
+	metadata = _geo_metadata(layer.output_path)
+	assert metadata["version"] == "1.0.0"
+	assert "covering" not in metadata["columns"]["geometry"]
+
+
+def test_default_export_is_geoparquet_1_1_with_covering(tmp_path: Path) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, False)
+
+	column = _geo_metadata(layer.output_path)["columns"]["geometry"]
+	assert layer.geoparquet_version == "1.1"
+	assert _geo_metadata(layer.output_path)["version"] == "1.1.0"
+	assert column["covering"] == {
+		"bbox": {key: ["bbox", key] for key in ("xmin", "ymin", "xmax", "ymax")}
+	}
+	assert column["bbox"] == [-176.5, -44.0, 174.0, -41.0]
+	assert _geometry_layout(layer.output_path) == ("None", 0, True)
+
+
+def test_geoparquet_1_1_carries_orientation_and_edges_from_source(
+	tmp_path: Path,
+) -> None:
+	path = tmp_path / "points.parquet"
+	_write_points(path, CHATHAMS_POINTS)
+
+	finalize_geoparquet(
+		path,
+		"1.1",
+		source_column={"orientation": "counterclockwise", "edges": "planar", "x": 1},
+	)
+
+	column = _geo_metadata(path)["columns"]["geometry"]
+	assert column["orientation"] == "counterclockwise"
+	assert column["edges"] == "planar"
+	assert "x" not in column
+
+
+def test_geoparquet_1_1_without_bbox_column_has_no_covering(tmp_path: Path) -> None:
+	path = tmp_path / "points.parquet"
+	with duckdb.connect() as connection:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute(
+			"COPY (SELECT ST_Point(174, -41) AS geometry) TO ? (FORMAT PARQUET)",
+			[str(path)],
+		)
+
+	finalize_geoparquet(path, "1.1")
+
+	metadata = _geo_metadata(path)
+	assert metadata["version"] == "1.1.0"
+	assert "covering" not in metadata["columns"]["geometry"]
+
+
+def test_geoparquet_2_0_export_keeps_bbox_column_and_native_statistics(
+	tmp_path: Path,
+) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, False, geoparquet_version="2.0")
+
+	assert _geo_metadata(layer.output_path)["version"] == "2.0.0"
+	logical_type, geo_stats, bbox_column = _geometry_layout(layer.output_path)
+	assert logical_type.startswith("GeometryType")
+	assert geo_stats == 1
+	assert bbox_column
+
+
+def test_geoparquet_2_0_antimeridian_bbox_keeps_native_geometry(
+	tmp_path: Path,
+) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, True, geoparquet_version="2.0")
+
+	metadata = _geo_metadata(layer.output_path)
+	assert metadata["version"] == "2.0.0"
+	assert metadata["columns"]["geometry"]["bbox"] == [172.0, -44.0, -176.5, -41.0]
+	logical_type, geo_stats, _ = _geometry_layout(layer.output_path)
+	assert logical_type.startswith("GeometryType")
+	assert geo_stats == 1
+
+
+def test_split_geometry_files_use_the_layer_geoparquet_version(
+	tmp_path: Path,
+) -> None:
+	layer = _export(tmp_path, CHATHAMS_POINTS, False)
+
+	(split_path,) = layer.split_geometry_types()
+
+	metadata = _geo_metadata(split_path)
+	assert metadata["version"] == "1.1.0"
+	assert "covering" in metadata["columns"]["geometry"]
+
+
+def test_unknown_geoparquet_version_is_rejected() -> None:
+	with pytest.raises(ValueError, match="geoparquet_version"):
+		GeoParquetLayer("", "points", geoparquet_version="1.2")

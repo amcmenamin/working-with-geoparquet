@@ -32,14 +32,14 @@ uv run python -m src.run_extract_geoparquet `
 Example output:
 
 ```text
-C:\Data\exports\hamilton_urban_area\nztopodev\
+C:\Data\exports\hamilton_urban_area\nztopo\
 ├── airport.parquet
 ├── building_point.parquet
 └── catalog.duckdb
 ```
 
 `--bbox-name` adds the lowercase `hamilton_urban_area` subfolder. Without it
-the files are written directly under `C:\Data\exports\nztopodev\`.
+the files are written directly under `C:\Data\exports\nztopo\`.
 
 To rerun the same export, add `--overwrite`; existing GeoParquet files are
 otherwise protected and the run stops with an error.
@@ -78,7 +78,7 @@ uv run python -m src.run_extract_geoparquet `
 Example output:
 
 ```text
-C:\Data\remote-catalog\hamilton_urban_area\nztopodev\
+C:\Data\remote-catalog\hamilton_urban_area\nztopo\
 └── catalog.duckdb
 ```
 
@@ -90,14 +90,12 @@ the catalog is written directly under `--export-folder`:
 uv run python -m src.run_extract_geoparquet `
   --layer-config src/config/nztopo_layers.yml `
   --catalog-only `
-  --export-folder C:\Data
-emote-catalog
+  --export-folder C:\Data\remote-catalog
 ```
 
 ```text
-C:\Data
-emote-catalog
-ztopodev└── catalog.duckdb
+C:\Data\remote-catalog
+└── catalog.duckdb
 ```
 
 Rerunning the command replaces the matching view definitions; no
@@ -142,13 +140,13 @@ Use `--catalog-folder` when GeoParquet files already exist locally.
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
-  --catalog-folder C:\Data\temp\topographic-data-dev-67-full
+  --catalog-folder C:\Data\exports
 ```
 
 Example output:
 
 ```text
-C:\Data\temp\topographic-data-dev-67-full\
+C:\Data\exports
 ├── airport.parquet
 ├── building.parquet
 ├── road_line.parquet

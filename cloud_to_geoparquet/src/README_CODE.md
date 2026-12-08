@@ -90,6 +90,9 @@ Key elements:
   - `parquet` format: runs `COPY (...) TO '<file>' (FORMAT PARQUET, COMPRESSION ZSTD)` and writes `exports/<url_data_path>/<layer><suffix>.parquet`. The COPY targets a hidden `.<name>.tmp` file that is moved into place with `Path.replace`, so a failed export keeps the previous file. A locked output raises a clear `PermissionError`.
   - `duckdb` format: runs `CREATE TABLE <layer><suffix> AS ...` in the given database. It refuses to overwrite a table that already exists.
 - **`split_geometry_types()`**: splits an exported file into one file per `ST_GeometryType`, named `<stem>_<type>.parquet`. Rows with a null geometry go into a `_null` file.
+- **`geoparquet_version`** (`"1.0"`, `"1.1"` default, `"2.0"`; CLI `--geoparquet-version`): `1.0` and `1.1` use DuckDB's default V1 writer and `2.0` adds `GEOPARQUET_VERSION 'V2'` to the `COPY` (`_geoparquet_copy_option()`). DuckDB cannot write 1.1, so after each export and split file `finalize_geoparquet()` upgrades the `geo` metadata: version `1.1.0`, a `covering` for the `bbox` struct column when present, and `orientation`/`edges` copied from the source `geo` metadata (`_read_source_geo_column()`, cached per URL).
+- **`antimeridian_bbox=True`** (CLI `--antimeridian-bbox`): `finalize_geoparquet()` also rewrites the file-level `geo` bbox as `west > east` when the data wraps 180 degrees. `find_antimeridian_extent()` bins each feature's x range into 1-degree bins, finds the largest empty run inside (-180, 180), and returns the wrapped bbox when it is under half the plain width. Projected CRSs and non-wrapping data are skipped. The bbox written is kept in `written_antimeridian_bbox`.
+- `finalize_geoparquet()` rewrites a file only when there is something to change (always for 1.1; for 1.0 and 2.0 only for an antimeridian bbox). The rewrite is a local copy with `GEOPARQUET_VERSION 'NONE'` and the edited `geo` JSON in `KV_METADATA`. 1.x files are written with WKB geometries so the column stays a plain `BYTE_ARRAY`; 2.0 files keep the native `GEOMETRY` type and its row group statistics.
 
 ### `ReadAoi` (`read_aoi.py`)
 
@@ -109,7 +112,7 @@ Ways to register a dataset:
 
 - `register()`: a freshly exported local file. Also writes a `downloads` row.
 - `register_remote()`: a filtered remote SELECT. Nothing is downloaded, so the view queries the cloud data each time it is read (the CLI's `--catalog-only` mode).
-- `register_existing()` / `register_folder()`: existing `*.parquet` files. The extent is read from the GeoParquet `geo` metadata `bbox`. If that is missing, it is calculated with `ST_Extent_Agg`.
+- `register_existing()` / `register_folder()`: existing `*.parquet` files. The extent is read from the GeoParquet `geo` metadata `bbox`. If that is missing, or crosses the antimeridian (`west > east`), it is calculated with `ST_Extent_Agg`.
 
 All writes for one registration happen in a single transaction, and the metadata tables are created or migrated (`ADD COLUMN IF NOT EXISTS`) as needed.
 
