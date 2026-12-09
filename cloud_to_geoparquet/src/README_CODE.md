@@ -2,8 +2,10 @@
 
 This folder holds two command-line tools built on [DuckDB](https://duckdb.org/) and its `spatial` extension:
 
-1. **GeoParquet extractor**: reads remote, cloud-hosted GeoParquet layers (NZ Topo, Overture, OpenStreetMap LayerCake and others) and keeps only the features that fall inside one or more bounding boxes. It writes them to local GeoParquet files or DuckDB tables, and can also record them in a local DuckDB catalog.
-2. **STAC GeoParquet creator**: reads a STAC Collection or Catalog (JSON, from a local path or an HTTP(S) URL) and writes it out as one metadata-only [stac-geoparquet](https://github.com/stac-utils/stac-geoparquet) file.
+1. **GeoParquet extractor**: reads remote, cloud-hosted GeoParquet layers (NZ Topo, Overture, OpenStreetMap LayerCake and others) and keeps only the features that fall inside one or more bounding boxes. It writes them to local GeoParquet files or DuckDB tables, and can also record them in a **DuckDB catalog** (a `.duckdb` database of views).
+2. **STAC GeoParquet creator**: reads a STAC Collection or Catalog (JSON, from a local path or an HTTP(S) URL) and writes it out as a **STAC GeoParquet catalog**: one metadata-only [stac-geoparquet](https://github.com/stac-utils/stac-geoparquet) `.parquet` file.
+
+The two catalogs are unrelated formats; see [Two Kinds Of Catalog](../README.md#two-kinds-of-catalog). In the code, `GeoParquetCatalog` and the `--catalog-*` options of `run_extract_geoparquet.py` are about the DuckDB catalog; `catalog_depth`, `recursive_catalogs` and the `_collections_from_catalog()` family in `create_parquet_stac.py` are about the STAC Catalog JSON being read.
 
 For command-line usage, see `../USER_GUIDE.md`, `../USER_GUIDE_CATALOG_OPTIONS.md` and `../USER_GUIDE_CREATE_PARQUET_STAC.md`. This document explains how the code is put together.
 
@@ -100,7 +102,7 @@ Reads a GeoPackage layer through DuckDB's `ST_Read` and returns **one WGS84 bbox
 
 ### `GeoParquetCatalog` (`geoparquet_catalog.py`)
 
-Maintains a `catalog.duckdb` file. In it, each dataset is a **view** over a Parquet file (or over a filtered remote query), plus three metadata tables:
+Maintains a DuckDB catalog file (`catalog.duckdb` by default; the CLI's `--catalog-name` changes the name). In it, each dataset is a **view** over a Parquet file (or over a filtered remote query), plus three metadata tables:
 
 | Table | Purpose |
 |---|---|
@@ -131,7 +133,7 @@ All writes for one registration happen in a single transaction, and the metadata
 
 ### `run_extract_stac_geoparquet.py` (CLI)
 
-Extracts features from every GeoParquet asset listed in a STAC GeoParquet file (for example one written by `run_create_stac.py`):
+Extracts features from every GeoParquet asset listed in a STAC GeoParquet catalog (for example one written by `run_create_stac.py`). In this section, "catalog" means that STAC GeoParquet `.parquet` file, not a DuckDB catalog:
 
 ```
 run_extract_stac_geoparquet.py (CLI)
@@ -143,7 +145,8 @@ run_extract_stac_geoparquet.py (CLI)
   - The catalog is copied into a temp table, then `enable_external_access = false` and `lock_configuration = true` are set before the expression runs, so it cannot read files or URLs or turn access back on.
   - The expression only selects `rowid`s (`_row_id()` rejects anything else). A fixed second query reads the rows for those ids, so a bracket-breaking `UNION` can choose catalog rows but not invent them.
   - Semicolons are rejected, which blocks a second statement.
-- For an HTTPS catalog, `_check_href()` only accepts `https://` and `s3://` asset hrefs (`REMOTE_HREF_SCHEMES`), so a remote catalog cannot point the tool at local files. Local catalogs may use any href.
+- For an HTTPS STAC GeoParquet catalog, `_check_href()` only accepts `https://` and `s3://` asset hrefs (`REMOTE_HREF_SCHEMES`), so a remote catalog cannot point the tool at local files. Local STAC GeoParquet catalogs may use any href.
+- `main()` always exports with a bbox (all `NZ_BBOXES` by default). Before each export it calls `GeoParquetLayer.check_geographic_source()`; a `ProjectedLayerError` skips that layer with a message on stderr and in the log, the run continues, and the skipped layers are listed at the end. Unlike `run_extract_geoparquet.py` there is no unfiltered mode, so the message points to that tool for these layers.
 - Each selected row must have an `id`, an `href`, and a `title` that is a safe filename (`OUTPUT_NAME_PATTERN`). Titles must be unique (case-insensitive), because each becomes `<title>.parquet`. Rows come back as frozen `StacLayer` dataclasses.
 - `main()` builds each `GeoParquetLayer` with an empty `url_data_path`, so outputs go straight into the export folder, plus a lowercase subfolder for `--bbox-name` as in `run_extract_geoparquet.py`. With no `--bbox-name` or `--extent` it calls `export_new_zealand()`.
 - `--geoparquet-version` (default `1.1`) and `--antimeridian-bbox` are passed to each `GeoParquetLayer`, as in `run_extract_geoparquet.py`.

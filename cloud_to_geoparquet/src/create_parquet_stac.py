@@ -202,6 +202,73 @@ def _is_collection_location(location: str | Path) -> bool:
 	return Path(unquote(path)).name.casefold() == "collection.json"
 
 
+def _no_collections_error(
+	catalog: dict[str, Any],
+	location: str | Path,
+	*,
+	recursive: bool,
+	href_matches: tuple[str, ...] = (),
+	href_excludes: tuple[str, ...] = (),
+	inaccessible_layers: int = 0,
+) -> ValueError:
+	"""Build the error raised when no Collections are found below a Catalog.
+
+	The message names the most likely reason: no child links, href filters
+	that removed every starting child link, or child Catalogs without
+	Collection links.
+	"""
+	child_hrefs = [
+		link["href"]
+		for link in catalog.get("links", [])
+		if isinstance(link, dict)
+		and link.get("rel") == "child"
+		and isinstance(link.get("href"), str)
+	]
+	kept_children = sum(
+		1
+		for href in child_hrefs
+		if all(term.casefold() in href.casefold() for term in href_matches)
+		and not any(term.casefold() in href.casefold() for term in href_excludes)
+	)
+	heading = f"No STAC Collections found below: {location}."
+	if not child_hrefs:
+		return ValueError(f"{heading} Reason: the Catalog has no child links.")
+
+	if (href_matches or href_excludes) and kept_children == 0:
+		filters = [f"--href-match '{term}'" for term in href_matches]
+		filters += [f"--href-exclude '{term}'" for term in href_excludes]
+		examples = ", ".join(child_hrefs[:3])
+		return ValueError(
+			f"{heading} Reason: {' '.join(filters)} removed all "
+			f"{len(child_hrefs)} child link(s) of the starting Catalog "
+			f"(for example: {examples}). Href filters are only checked "
+			"against the starting Catalog's own child links, not against "
+			"links inside the Catalogs below it. Use a term that appears in "
+			"those hrefs, or leave the filter out."
+		)
+
+	if recursive:
+		return ValueError(
+			f"{heading} Reason: no Catalog below it links to a Collection "
+			"(a child href ending in collection.json)."
+		)
+
+	reason = (
+		f"{heading} Reason: none of the {kept_children} child Catalog(s) "
+		"links directly to a Collection (a child href ending in "
+		"collection.json)."
+	)
+	if inaccessible_layers:
+		reason += (
+			f" {inaccessible_layers} child Catalog(s) could not be read; "
+			"see the warnings above."
+		)
+	return ValueError(
+		f"{reason} Use --recursive-catalogs to search Catalogs nested "
+		"further down."
+	)
+
+
 def _make_asset_hrefs_absolute(
 	collection: dict[str, Any],
 	location: str | Path,
@@ -468,7 +535,13 @@ def _collections_from_catalog(
 			href_excludes,
 		)
 		if not collections:
-			raise ValueError(f"No STAC Collections found below: {location}")
+			raise _no_collections_error(
+				catalog,
+				location,
+				recursive=True,
+				href_matches=href_matches,
+				href_excludes=href_excludes,
+			)
 		return collections, collection_locations
 
 	root_children = _child_locations(
@@ -480,6 +553,7 @@ def _collections_from_catalog(
 	direct_collections = tuple(
 		child for child in root_children if _is_collection_location(child)
 	)
+	inaccessible_layers = 0
 	if direct_collections:
 		logger.info("Found %d direct Collection(s)", len(direct_collections))
 		for index, collection_location in enumerate(
@@ -518,6 +592,7 @@ def _collections_from_catalog(
 					layer_location,
 					layer_catalog,
 				)
+				inaccessible_layers += 1
 				continue
 			if layer_catalog.get("type") != "Catalog":
 				raise ValueError(
@@ -539,7 +614,14 @@ def _collections_from_catalog(
 			loader,
 		)
 	if not collections:
-		raise ValueError(f"No direct STAC Collections found below: {location}")
+		raise _no_collections_error(
+			catalog,
+			location,
+			recursive=False,
+			href_matches=href_matches,
+			href_excludes=href_excludes,
+			inaccessible_layers=inaccessible_layers,
+		)
 	return collections, collection_locations
 
 
@@ -1070,7 +1152,7 @@ def create_stac_geoparquet(
 	workers: int = 1,
 	href_match: str | Sequence[str] | None = None,
 	href_exclude: str | Sequence[str] | None = None,
-	inherit_collection_fields: bool = False,
+	inherit_collection_fields: bool = True,
 	source_proj_code: str | None = None,
 ) -> Path:
 	"""Write STAC Collection-derived or linked Item rows to GeoParquet.
@@ -1093,8 +1175,8 @@ def create_stac_geoparquet(
 		href_exclude: Case-insensitive substring or sequence of substrings that
 			reject starting Catalog child hrefs when any term matches.
 		inherit_collection_fields: At Item depth, copy namespaced Collection
-			fields plus ``gsd``, ``created``, and ``updated`` into each row.
-			Item properties take precedence.
+			fields plus ``gsd``, ``created``, and ``updated`` into each row
+			(default: True). Item properties take precedence.
 		source_proj_code: Optional CRS for non-CRS84 Collection bboxes. When
 			omitted, a single ``proj:code`` declared by the Collection's
 			assets is used when available.
@@ -1405,11 +1487,13 @@ def parse_arguments() -> argparse.Namespace:
 		),
 	)
 	parser.add_argument(
-		"--inherit-collection-fields",
-		action="store_true",
+		"--no-inherit-collection-fields",
+		action="store_false",
+		dest="inherit_collection_fields",
 		help=(
-			"At Item depth, inherit namespaced Collection fields plus gsd, "
-			"created, and updated; Item properties take precedence."
+			"At Item depth, do not inherit Collection fields. "
+			"By default, namespaced Collection fields plus gsd, created, "
+			"and updated are inherited; Item properties take precedence."
 		),
 	)
 	parser.add_argument(
@@ -1443,6 +1527,9 @@ def main() -> None:
 			source_proj_code=arguments.source_proj_code,
 		)
 	except (FileExistsError, PermissionError):
+		raise SystemExit(1) from None
+	except ValueError as error:
+		logger.error("%s", error)
 		raise SystemExit(1) from None
 	print(output)
 

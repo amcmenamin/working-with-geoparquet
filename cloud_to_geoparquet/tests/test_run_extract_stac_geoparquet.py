@@ -223,6 +223,9 @@ def test_main_exports_explicit_extent_and_replaces_output(
 			self.output_path = export_folder / f"{layer_name}.parquet"
 			created_layers.append(self)
 
+		def check_geographic_source(self) -> None:
+			pass
+
 		def export_bbox(self) -> tuple[Path, str]:
 			self.output_path.write_bytes(b"replacement")
 			return self.output_path, "COPY explicit extent"
@@ -265,6 +268,9 @@ def test_main_writes_named_bbox_exports_to_bbox_subfolder(
 			export_folders.append(Path(str(kwargs["export_folder"])))
 			self.output_path = export_folders[-1] / f"{layer_name}.parquet"
 
+		def check_geographic_source(self) -> None:
+			pass
+
 		def export_bbox(self) -> tuple[Path, str]:
 			return self.output_path, "COPY"
 
@@ -285,3 +291,51 @@ def test_main_writes_named_bbox_exports_to_bbox_subfolder(
 
 	assert export_folders == [tmp_path / "exports" / "chatham_islands"]
 	assert (tmp_path / "exports" / "chatham_islands").is_dir()
+
+
+def test_main_skips_projected_layers_and_exports_the_rest(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	catalog_path = tmp_path / "catalog.parquet"
+	export_folder = tmp_path / "exports"
+	_write_catalog(catalog_path)
+	exported: list[str] = []
+
+	class FakeLayer:
+		NAMED_BBOXES = run_extract_stac.GeoParquetLayer.NAMED_BBOXES
+
+		def __init__(self, url_path: str, layer_name: str, **kwargs: object) -> None:
+			self.layer_name = layer_name
+			self.output_path = export_folder / f"{layer_name}.parquet"
+
+		def check_geographic_source(self) -> None:
+			if self.layer_name == "land_cover_line":
+				raise run_extract_stac.ProjectedLayerError("projected")
+
+		def export_bbox(self) -> tuple[Path, str]:
+			exported.append(self.layer_name)
+			return self.output_path, "COPY"
+
+	monkeypatch.setattr(run_extract_stac, "GeoParquetLayer", FakeLayer)
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_extract_stac_geoparquet",
+			str(catalog_path),
+			"--export-folder",
+			str(export_folder),
+			"--where",
+			"true",
+			"--extent",
+			"174,-42,175,-41",
+		],
+	)
+
+	run_extract_stac.main()
+
+	assert exported == ["airport"]
+	errors = capsys.readouterr().err
+	assert "Skipped land_cover_line: its source uses projected coordinates" in errors
+	assert "Skipped 1 projected layer(s) that cannot use a bbox filter: land_cover_line" in errors

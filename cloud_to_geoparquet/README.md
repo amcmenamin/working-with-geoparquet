@@ -7,19 +7,54 @@ extension:
   `src.run_extract_stac_geoparquet`): reads remote GeoParquet 1.1 layers (LINZ
   NZ Topo, Overture, OpenStreetMap LayerCake and others) and keeps the features
   inside one or more bounding boxes. Output is local GeoParquet files, DuckDB
-  tables, or a DuckDB catalog of views.
+  tables, or a **DuckDB catalog**: a `.duckdb` database of views.
 - **STAC GeoParquet creator** (`src.run_create_stac`): reads a STAC Catalog or
-  Collection (JSON, local or HTTP(S)) and writes one
-  [stac-geoparquet](https://github.com/stac-utils/stac-geoparquet) file.
+  Collection (JSON, local or HTTP(S)) and writes a **STAC GeoParquet catalog**:
+  one [stac-geoparquet](https://github.com/stac-utils/stac-geoparquet)
+  `.parquet` file.
+
+## Two Kinds Of Catalog
+
+"Catalog" means different things in this project. The docs use these terms:
+
+| Term | What it is | Made by | File |
+| --- | --- | --- | --- |
+| **STAC Catalog** | The source STAC JSON tree of Catalogs, Collections and Items, such as LINZ's `data/catalog.json` | The data publisher | `catalog.json`, `collection.json` |
+| **STAC GeoParquet catalog** | A metadata index: one row per STAC Collection or Item, with its bbox, properties and asset hrefs. It holds no feature data | `src.run_create_stac` | One `.parquet` file |
+| **DuckDB catalog** | A DuckDB database with one view per GeoParquet file or remote layer, plus `datasets`, `downloads` and `extents` metadata tables | `src.run_extract_geoparquet` (`--create-catalog`, `--catalog-only`, `--catalog-folder`) | `catalog.duckdb`, or the name given with `--catalog-name` |
+
+How they fit together:
+
+```text
+STAC Catalog (JSON)
+  └─ src.run_create_stac ───────────► STAC GeoParquet catalog (.parquet)
+                                        └─ src.run_extract_stac_geoparquet ─► GeoParquet layer files
+
+Remote GeoParquet layers
+  └─ src.run_extract_geoparquet ────► GeoParquet layer files
+                                      + DuckDB catalog (.duckdb views)
+```
+
+The two outputs are independent. A STAC GeoParquet catalog is a GeoParquet
+file itself, so it can also be added as a view in a DuckDB catalog with
+`--catalog-folder`; that does not turn one into the other.
+
+Option names follow the same split: `--catalog-depth` and
+`--recursive-catalogs` belong to `src.run_create_stac` and describe the STAC
+Catalog; `--create-catalog`, `--catalog-only`, `--catalog-folder` and
+`--catalog-name` belong to `src.run_extract_geoparquet` and describe the DuckDB
+catalog.
+
+## Documentation
 
 This README is for developers. To run the tools, see:
 
 | Document | Covers |
 | --- | --- |
 | [USER_GUIDE.md](USER_GUIDE.md) | Every extractor option, named bboxes, Docker and example runs |
-| [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md) | Choosing between downloaded files, remote catalogs, local catalogs and DuckDB tables |
-| [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md) | Creating STAC GeoParquet and extracting layers from it |
-| [README_DUCKDB_SQL.md](README_DUCKDB_SQL.md) | Example DuckDB SQL for querying STAC tables, views and catalogs |
+| [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md) | DuckDB catalogs: choosing between downloaded files, remote views, existing local files and DuckDB tables |
+| [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md) | Creating a STAC GeoParquet catalog from STAC JSON |
+| [README_DUCKDB_SQL.md](README_DUCKDB_SQL.md) | Example DuckDB SQL for STAC GeoParquet catalogs and DuckDB catalogs |
 | [src/README_CODE.md](src/README_CODE.md) | How the modules fit together |
 | [PYINSTALLER.md](PYINSTALLER.md) | Building the standalone executable |
 | [runtime-release/README.md](runtime-release/README.md) | Using the released executable |
@@ -67,11 +102,11 @@ cloud_to_geoparquet/
 │   ├── named_bboxes.py                  Named bbox loader
 │   ├── read_aoi.py                      GeoPackage extents
 │   ├── extract_geoparquet_layer.py      GeoParquetLayer: query and export one layer
-│   ├── geoparquet_catalog.py            DuckDB catalog of Parquet-backed views
-│   ├── create_parquet_stac.py           STAC JSON to STAC GeoParquet
+│   ├── geoparquet_catalog.py            DuckDB catalog (.duckdb) of Parquet-backed views
+│   ├── create_parquet_stac.py           STAC JSON to a STAC GeoParquet catalog (.parquet)
 │   ├── run_extract_geoparquet.py        Extractor CLI
-│   ├── run_extract_stac_geoparquet.py   Extract the layers listed in a STAC GeoParquet file
-│   └── run_create_stac.py               STAC creator CLI (adds timing)
+│   ├── run_extract_stac_geoparquet.py   Extract the layers listed in a STAC GeoParquet catalog
+│   └── run_create_stac.py               STAC GeoParquet catalog CLI (adds timing)
 ├── utils/
 │   ├── check_geoparquet_files.py        Check geo metadata CRS/bbox against geometries
 │   ├── print_geoparquet_crs.py          Print each file's CRS

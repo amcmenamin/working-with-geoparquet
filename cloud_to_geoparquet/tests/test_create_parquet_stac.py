@@ -525,6 +525,75 @@ def test_href_match_does_not_filter_descendant_catalog_links(
 		).fetchall() == [("nz_topo50_carto_text",)]
 
 
+def test_no_collections_error_explains_href_match_removed_all_children(
+	tmp_path: Path,
+) -> None:
+	root_catalog_path = tmp_path / "catalog.json"
+	_write_catalog(
+		root_catalog_path,
+		("./airport/catalog.json", "./relief/catalog.json"),
+	)
+
+	with pytest.raises(
+		ValueError,
+		match=(
+			r"--href-match 'latest' removed all 2 child link\(s\) of the "
+			r"starting Catalog \(for example: \./airport/catalog\.json"
+		),
+	):
+		create_stac_geoparquet(
+			root_catalog_path,
+			tmp_path / "items.parquet",
+			href_match="latest",
+		)
+
+
+def test_no_collections_error_explains_layer_catalogs_without_collections(
+	tmp_path: Path,
+) -> None:
+	root_catalog_path = tmp_path / "catalog.json"
+	_write_catalog(root_catalog_path, ("./airport/catalog.json",))
+	(tmp_path / "airport").mkdir()
+	_write_catalog(
+		tmp_path / "airport" / "catalog.json",
+		("./year=2026/catalog.json",),
+	)
+
+	with pytest.raises(
+		ValueError,
+		match=(
+			r"none of the 1 child Catalog\(s\) links directly to a "
+			r"Collection.*--recursive-catalogs"
+		),
+	):
+		create_stac_geoparquet(root_catalog_path, tmp_path / "items.parquet")
+
+
+def test_main_reports_value_error_without_traceback(
+	monkeypatch: pytest.MonkeyPatch,
+	caplog: pytest.LogCaptureFixture,
+	tmp_path: Path,
+) -> None:
+	root_catalog_path = tmp_path / "catalog.json"
+	_write_catalog(root_catalog_path, ("./airport/catalog.json",))
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"create_parquet_stac.py",
+			str(root_catalog_path),
+			str(tmp_path / "items.parquet"),
+			"--href-match",
+			"latest",
+		],
+	)
+
+	with pytest.raises(SystemExit) as exit_info:
+		stac_module.main()
+
+	assert exit_info.value.code == 1
+	assert "--href-match 'latest' removed all 1 child link(s)" in caplog.text
+
+
 def test_recursively_discovers_collections_before_child_catalogs(
 	tmp_path: Path,
 ) -> None:
@@ -700,7 +769,6 @@ def test_parse_arguments_accepts_href_match(
 			"2002",
 			"--href-exclude",
 			"rgbnir",
-			"--inherit-collection-fields",
 			"--source-proj-code",
 			"EPSG:2193",
 		],
@@ -712,6 +780,24 @@ def test_parse_arguments_accepts_href_match(
 	assert arguments.href_exclude == ["rgbnir"]
 	assert arguments.inherit_collection_fields is True
 	assert arguments.source_proj_code == "EPSG:2193"
+
+
+def test_parse_arguments_disables_inherit_collection_fields(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_create_stac",
+			"catalog.json",
+			"items.parquet",
+			"--no-inherit-collection-fields",
+		],
+	)
+
+	arguments = stac_module.parse_arguments()
+
+	assert arguments.inherit_collection_fields is False
 
 
 def test_item_depth_follows_item_links_and_flattens_properties(

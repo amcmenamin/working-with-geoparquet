@@ -4,7 +4,7 @@ Exports the selected layers (default: airport and building_point) for a named
 bbox, an explicit extent, each feature of a GeoPackage layer, or all rows. The
 exports go to GeoParquet files or DuckDB tables, with an optional local DuckDB
 catalog. ``--catalog-only`` catalogs remote views without exporting, and
-``--catalog-folder`` catalogs existing files.
+``--catalog-folder`` catalogs existing files. **--catalog-name** specifies the name of the DuckDB catalog file.
 
 Projected layers are skipped when a bbox is given. DuckDB errors fail only the
 layer they occur in; the run continues and exits with status 1.
@@ -45,7 +45,27 @@ except ModuleNotFoundError:
 CONFIG = Config()
 LAYER_NAMES = ("airport", "building_point")
 EXPORT_FOLDER = Path("exports")
+DEFAULT_CATALOG_NAME = "catalog.duckdb"
 logger = logging.getLogger(__name__)
+
+
+def parse_catalog_name(value: str) -> str:
+	"""Parse a catalog file name, adding ``.duckdb`` when it has no extension.
+
+	Only a file name is accepted, not a path: the catalog always sits in the
+	folder that holds its GeoParquet files, so relative view paths resolve.
+	"""
+	name = value.strip()
+	if not name or name in {".", ".."}:
+		raise argparse.ArgumentTypeError("catalog name must not be empty")
+	if "/" in name or "\\" in name or ":" in name:
+		raise argparse.ArgumentTypeError(
+			"catalog name must be a file name, not a path; the catalog is "
+			"written in the folder that holds the GeoParquet files"
+		)
+	if not Path(name).suffix:
+		name += ".duckdb"
+	return name
 
 
 def parse_layer_names(value: str) -> tuple[str, ...]:
@@ -182,7 +202,23 @@ def parse_arguments() -> argparse.Namespace:
 		"--catalog",
 		action="store_true",
 		dest="create_catalog",
-		help="Create or update catalog.duckdb beside each GeoParquet export.",
+		help=(
+			"Create or update a DuckDB catalog (default catalog.duckdb, see "
+			"--catalog-name) beside each GeoParquet export."
+		),
+	)
+	parser.add_argument(
+		"--catalog-name",
+		type=parse_catalog_name,
+		default=DEFAULT_CATALOG_NAME,
+		metavar="NAME",
+		help=(
+			"File name of the DuckDB catalog, for example "
+			"nz_topographic_data.duckdb (default: %(default)s). The catalog "
+			"is always written in the folder that holds the GeoParquet files; "
+			".duckdb is added when NAME has no extension. Requires "
+			"--create-catalog, --catalog-only or --catalog-folder."
+		),
 	)
 	parser.add_argument(
 		"--use-relative-paths",
@@ -210,7 +246,8 @@ def parse_arguments() -> argparse.Namespace:
 		action="store_true",
 		help=(
 			"Replace existing GeoParquet exports, or delete an existing "
-			"catalog.duckdb before rebuilding it with --catalog-folder. "
+			"catalog (see --catalog-name) before rebuilding it with "
+			"--catalog-folder. "
 			"Without it, an existing export stops the run."
 		),
 	)
@@ -260,6 +297,15 @@ def parse_arguments() -> argparse.Namespace:
 		parser.error("--create-catalog requires --export-format parquet")
 	if arguments.export_format == "duckdb" and arguments.catalog_only:
 		parser.error("--catalog-only requires --export-format parquet")
+	if arguments.catalog_name != DEFAULT_CATALOG_NAME and not (
+		arguments.create_catalog
+		or arguments.catalog_only
+		or arguments.catalog_folder is not None
+	):
+		parser.error(
+			"--catalog-name requires --create-catalog, --catalog-only or "
+			"--catalog-folder"
+		)
 	if arguments.catalog_only and arguments.create_catalog:
 		parser.error("--catalog-only cannot be combined with --create-catalog")
 	if arguments.antimeridian_bbox and (
@@ -318,7 +364,7 @@ def main() -> int:
 	"""Export the selected layers using the requested spatial coverage."""
 	arguments = parse_arguments()
 	if arguments.catalog_folder is not None:
-		catalog_path = arguments.catalog_folder / "catalog.duckdb"
+		catalog_path = arguments.catalog_folder / arguments.catalog_name
 		if arguments.overwrite and catalog_path.exists():
 			try:
 				catalog_path.unlink()
@@ -453,7 +499,7 @@ def main() -> int:
 					break
 			if arguments.catalog_only:
 				catalog = GeoParquetCatalog(
-					layer.output_path.parent / "catalog.duckdb"
+					layer.output_path.parent / arguments.catalog_name
 				)
 				try:
 					entry = catalog.register_remote(
@@ -506,7 +552,7 @@ def main() -> int:
 				)
 			logger.info("Export SQL for %s:\n%s", layer_name, copy_query)
 			catalog = (
-				GeoParquetCatalog(output_path.parent / "catalog.duckdb")
+				GeoParquetCatalog(output_path.parent / arguments.catalog_name)
 				if arguments.create_catalog
 				else None
 			)

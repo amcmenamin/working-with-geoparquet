@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 
 import duckdb
@@ -20,8 +21,13 @@ def test_catalog_folder_overwrite_deletes_existing_catalog(
 		def __init__(self, path: Path) -> None:
 			registered_catalog_paths.append(path)
 
-		def register_folder(self, folder: Path) -> tuple[object, ...]:
+		def register_folder(
+			self,
+			folder: Path,
+			use_relative_paths: bool = False,
+		) -> tuple[object, ...]:
 			assert folder == tmp_path
+			assert use_relative_paths
 			assert not catalog_path.exists()
 			return ()
 
@@ -40,6 +46,73 @@ def test_catalog_folder_overwrite_deletes_existing_catalog(
 
 	assert registered_catalog_paths == [catalog_path]
 	assert f"Deleted existing catalog: {catalog_path}" in capsys.readouterr().out
+
+
+def test_catalog_folder_uses_catalog_name(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	with duckdb.connect() as connection:
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute(
+			"COPY (SELECT 1 AS id, ST_Point(174.8, -36.9) AS geometry) "
+			"TO ? (FORMAT parquet)",
+			[str(tmp_path / "airport.parquet")],
+		)
+	monkeypatch.setattr(
+		"sys.argv",
+		[
+			"run_extract_geoparquet",
+			"--catalog-folder",
+			str(tmp_path),
+			"--catalog-name",
+			"nz_topographic_data",
+		],
+	)
+
+	run_extract.main()
+
+	catalog_path = tmp_path / "nz_topographic_data.duckdb"
+	assert catalog_path.exists()
+	assert not (tmp_path / "catalog.duckdb").exists()
+	with duckdb.connect(str(catalog_path), read_only=True) as connection:
+		views = connection.execute(
+			"SELECT view_name FROM duckdb_views() WHERE NOT internal"
+		).fetchall()
+	assert ("airport",) in views
+
+
+@pytest.mark.parametrize(
+	("value", "expected"),
+	[
+		("nz_topographic_data.duckdb", "nz_topographic_data.duckdb"),
+		("nz_topographic_data", "nz_topographic_data.duckdb"),
+		("  topo.db ", "topo.db"),
+	],
+)
+def test_parse_catalog_name(value: str, expected: str) -> None:
+	assert run_extract.parse_catalog_name(value) == expected
+
+
+@pytest.mark.parametrize(
+	"value",
+	["", " ", "..", "sub/topo.duckdb", "sub\\topo.duckdb", "C:topo.duckdb"],
+)
+def test_parse_catalog_name_rejects_paths_and_empty_names(value: str) -> None:
+	with pytest.raises(argparse.ArgumentTypeError):
+		run_extract.parse_catalog_name(value)
+
+
+def test_catalog_name_requires_a_catalog_mode(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr(
+		"sys.argv",
+		["run_extract_geoparquet", "--catalog-name", "topo.duckdb"],
+	)
+	with pytest.raises(SystemExit):
+		run_extract.parse_arguments()
 
 
 def test_overwrite_is_rejected_for_duckdb_and_catalog_only(

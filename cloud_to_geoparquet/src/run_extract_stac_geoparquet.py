@@ -3,6 +3,7 @@
 import argparse
 import logging
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ try:
 		DEFAULT_GEOPARQUET_VERSION,
 		GEOPARQUET_VERSIONS,
 		GeoParquetLayer,
+		ProjectedLayerError,
 	)
 	from src.run_extract_geoparquet import parse_extent
 except ModuleNotFoundError:
@@ -21,6 +23,7 @@ except ModuleNotFoundError:
 		DEFAULT_GEOPARQUET_VERSION,
 		GEOPARQUET_VERSIONS,
 		GeoParquetLayer,
+		ProjectedLayerError,
 	)
 	from run_extract_geoparquet import parse_extent
 
@@ -271,6 +274,7 @@ def main() -> None:
 
 	use_new_zealand = arguments.bbox_name is None and arguments.extent is None
 	bbox = arguments.bbox_name or arguments.extent or "NZ_MAINLAND"
+	skipped_layers: list[str] = []
 	for selected_layer in layers:
 		layer = GeoParquetLayer(
 			"",
@@ -282,6 +286,20 @@ def main() -> None:
 			antimeridian_bbox=arguments.antimeridian_bbox,
 			geoparquet_version=arguments.geoparquet_version,
 		)
+		# Every export here is bbox-filtered, and bboxes are lon/lat degrees,
+		# so a projected source (for example NZTM metres) would match no rows.
+		try:
+			layer.check_geographic_source()
+		except ProjectedLayerError:
+			message = (
+				f"Skipped {selected_layer.title}: its source uses projected "
+				"coordinates, so a longitude/latitude bbox would match no rows "
+				f"({selected_layer.href})"
+			)
+			print(message, file=sys.stderr)
+			logger.warning(message)
+			skipped_layers.append(selected_layer.title)
+			continue
 		if layer.output_path.exists() and not arguments.overwrite:
 			raise FileExistsError(
 				f"Output already exists: {layer.output_path}. "
@@ -303,6 +321,16 @@ def main() -> None:
 			output_path,
 		)
 		logger.info("Export SQL for %s:\n%s", selected_layer.title, copy_query)
+	if skipped_layers:
+		message = (
+			f"Skipped {len(skipped_layers)} projected layer(s) that cannot use a "
+			f"bbox filter: {', '.join(skipped_layers)}. This tool always filters "
+			"by bbox; export them with src.run_extract_geoparquet without "
+			"--bbox-name, --extent or --extent-geopackage, or download the "
+			"source file directly."
+		)
+		print(message, file=sys.stderr)
+		logger.warning(message)
 
 
 if __name__ == "__main__":

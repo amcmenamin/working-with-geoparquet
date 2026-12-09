@@ -6,12 +6,17 @@ extractor. Run every command from the project root (the folder that contains
 
 Two guides cover specific workflows in more depth:
 
-- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): choosing
-  between downloaded files, remote-only catalogs, existing local files, and
-  DuckDB tables.
+- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): DuckDB
+  catalogs made by this extractor, choosing between downloaded files, remote
+  views, existing local files, and DuckDB tables.
 - [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md):
-  converting a JSON STAC catalog into a STAC GeoParquet file and extracting
-  layers from it.
+  converting a STAC Catalog (JSON) into a STAC GeoParquet catalog with
+  `src.run_create_stac`.
+
+In this guide, **DuckDB catalog** means the `.duckdb` database of views that
+this extractor creates, and **STAC GeoParquet catalog** means the `.parquet`
+index that `src.run_create_stac` creates. See
+[Two Kinds Of Catalog](README.md#two-kinds-of-catalog).
 
 Note: This is similar to the QGIS Plugin by Chris Holmes that supports downloading geoparquet via QGIS extent. See: https://github.com/cholmes/qgis_plugin_gpq_downloader/. See this file as a good collection of open data source: https://github.com/cholmes/qgis_plugin_gpq_downloader/blob/main/gpq_downloader/data/presets.json
 
@@ -101,10 +106,11 @@ exists, new layer tables are added without removing existing tables. Exporting
 a layer whose table already exists stops with an error. Geometry-type splitting
 is supported only for Parquet exports.
 
-## Create A GeoParquet Catalog
+## Create A DuckDB Catalog
 
-Use `--create-catalog` to export GeoParquet normally and create a
-`catalog.duckdb` database in the same folder as the exported files:
+Use `--create-catalog` to export GeoParquet normally and create a DuckDB
+catalog, a `catalog.duckdb` database of views, in the same folder as the
+exported files:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -121,9 +127,16 @@ SELECT *
 FROM read_parquet('airport.parquet');
 ```
 
-The actual catalog stores an absolute Parquet path so the view continues to
-work regardless of the process working directory. Query the view and metadata
-with DuckDB:
+By default the catalog stores an absolute Parquet path, so the view works
+whichever folder DuckDB is started from, but breaks if the files are moved.
+
+Add `--use-relative-paths` to store only the file name, as in the example
+above. The catalog can then be moved or copied together with its Parquet
+files, but DuckDB must be started from the catalog's folder (see
+[Relative Paths](#relative-paths)). This applies only to files written in
+the same folder as the catalog.
+
+Query the view and metadata with DuckDB:
 
 ```sql
 INSTALL spatial;
@@ -155,9 +168,9 @@ history. `--split-geometry-types` also registers every split output as a view.
 This differs from `--export-format duckdb`, which copies rows into physical
 DuckDB tables instead of retaining Parquet-backed views.
 
-### Catalog Remote GeoParquet Without Downloading
+### DuckDB Catalog Of Remote GeoParquet (No Downloads)
 
-Use `--catalog-only` when the catalog should point directly at the configured
+Use `--catalog-only` when the DuckDB catalog should point directly at the configured
 HTTP or S3 GeoParquet source and no local Parquet export is required:
 
 ```powershell
@@ -186,18 +199,17 @@ uv run python -m src.run_extract_geoparquet `
   --export-folder C:\data\geoparquet-catalog
 ```
 
-The views read the HTTPS `nztopo` URLs directly, and the catalog is written
-to `C:\data\geoparquet-catalog
-ztopodev\catalog.duckdb`. The `nztopo`
-subfolder is the `--url-data-path` key, so it is always added beneath
-`--export-folder`.
+The views read the HTTPS `nztopo` URLs directly, and the catalog is
+written to `C:\data\geoparquet-catalog\nztopo\catalog.duckdb`. The
+`nztopo` subfolder is the `--url-data-path` key, so it is always added
+beneath `--export-folder`.
 
 The `datasets` table records `source_kind = 'remote'` and stores the remote
 GeoParquet path. Because no local file is produced, no row is added to
 `downloads`. Creating and querying the view can still make HTTP range and
 metadata requests to the remote source.
 
-Before querying remote catalog views in a new DuckDB connection, configure the
+Before querying the remote views of a DuckDB catalog in a new DuckDB connection, configure the
 required extensions and HTTP wildcard support:
 
 ```sql
@@ -213,10 +225,10 @@ SELECT * FROM airport;
 `--catalog-only` cannot be combined with `--create-catalog`,
 `--split-geometry-types`, or `--export-format duckdb`.
 
-### Catalog Existing Local GeoParquet Files
+### DuckDB Catalog Of Existing Local GeoParquet Files
 
-Use `--catalog-folder` to create a catalog for GeoParquet files that already
-exist locally:
+Use `--catalog-folder` to create a DuckDB catalog for GeoParquet files that
+already exist locally:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -238,7 +250,12 @@ building_point.parquet -> building_point
 road_line.parquet     -> road_line
 ```
 
-The `datasets` table records each absolute file path with
+Views use relative paths: each view reads its file by name only, for example
+`read_parquet('airport.parquet')`. `--catalog-folder` always works this way, so
+`--use-relative-paths` is not needed. See [Relative Paths](#relative-paths)
+for how to open the catalog.
+
+The `datasets` table still records each absolute file path, with
 `source_kind = 'local'`. Existing local files are not downloads, so no
 `downloads` rows are added. The extent is read from the GeoParquet file-level
 bbox metadata; files without that metadata fall back to calculating their
@@ -246,8 +263,48 @@ geometry extent.
 
 Rerunning the command refreshes matching views and preserves unrelated catalog
 entries. Only top-level files with a lowercase `.parquet` suffix are scanned.
-Deleted files are not removed from the catalog automatically. Because views
-use absolute paths, rerun the command after moving the folder.
+Deleted files are not removed from the catalog automatically. The views keep
+working if you move or copy the whole folder, but the paths in the `datasets`
+table then point to the old location; rerun with `--overwrite` to refresh
+them.
+
+### Relative Paths
+
+DuckDB resolves a relative path against the folder it was started from, not
+the folder that holds the catalog. Open a catalog with relative paths from its
+own folder:
+
+```powershell
+cd C:\Data\toposource\nz_latest
+duckdb nz_topographic_data.duckdb
+```
+
+Started from another folder, `duckdb C:\Data\toposource\nz_latest\nz_topographic_data.duckdb`
+opens the catalog, but querying a view fails with a "No files found" error. The
+same applies to Python, QGIS and other tools: set the working directory to the
+catalog's folder first.
+
+### Name The DuckDB Catalog File
+
+The DuckDB catalog is called `catalog.duckdb` unless you give `--catalog-name`. It
+works with `--catalog-folder`, `--create-catalog` and `--catalog-only`:
+
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --catalog-folder C:\Data\toposource\nz_latest `
+  --catalog-name nz_topographic_data.duckdb `
+  --overwrite
+```
+
+This creates `C:\Data\toposource\nz_latest\nz_topographic_data.duckdb`.
+
+- Give a file name only, not a path. The catalog is always written in the
+  folder that holds the GeoParquet files, so its relative view paths still
+  work.
+- `.duckdb` is added when the name has no extension: `--catalog-name
+  nz_topographic_data` gives `nz_topographic_data.duckdb`.
+- `--overwrite` deletes and rebuilds the catalog with this name; other
+  `.duckdb` files in the folder are left alone.
 
 ## Select Layers
 
@@ -343,16 +400,70 @@ uv run python -m src.run_extract_geoparquet `
   --url-data-path overture
 ```
 
-### Extract Layers From A STAC GeoParquet Catalog
+### Forest Typology STAC Items
 
-`run_extract_stac_geoparquet` reads a local or HTTPS STAC GeoParquet catalog,
-selects its rows with DuckDB SQL, and exports features from each selected
-GeoParquet asset. By default it:
+Export the Forest Typology STAC items that intersect `NZ_MAINLAND` from the
+Source Cooperative STAC GeoParquet file (`items.parquet`):
 
-- selects rows with `contains(id, 'latest')`;
-- reads source URLs from `assets.parquet.href`;
-- names each output `<title>.parquet`; and
-- exports all configured New Zealand extents.
+```powershell
+uv run python -m src.run_extract_geoparquet `
+  --layer-names items `
+  --url-data-path forest-typology-catalogs-source_coop `
+  --bbox-name NZ_MAINLAND `
+  --export-folder exports
+```
+
+This reads
+`https://data.source.coop/epoch/forest-typology-2020/v2_beta/items.parquet`
+and writes
+`exports/nz_mainland/forest-typology-catalogs-source_coop/items.parquet`.
+
+## Extract Layers From A STAC GeoParquet Catalog
+
+`src.run_extract_stac_geoparquet` is the second step after
+`src.run_create_stac`:
+
+```text
+STAC Catalog (JSON) ─► src.run_create_stac ─► STAC GeoParquet catalog (.parquet)
+                                               └─► src.run_extract_stac_geoparquet ─► GeoParquet layer files
+```
+
+It reads a local or HTTPS STAC GeoParquet catalog (the `.parquet` file made by
+`src.run_create_stac`, not a DuckDB catalog), selects rows with a DuckDB
+`WHERE` expression, and exports the features inside a bbox from each selected
+row's GeoParquet asset. Instead of the layer and URL configuration used by
+`src.run_extract_geoparquet`, the layers and their URLs come from the STAC
+GeoParquet catalog.
+
+### Options
+
+```text
+run_extract_stac_geoparquet catalog --export-folder FOLDER
+                            [--where SQL] [--href-field FIELD]
+                            [--bbox-name NAME | --extent WEST,SOUTH,EAST,NORTH]
+                            [--geoparquet-version {1.0,1.1,2.0}]
+                            [--antimeridian-bbox] [--overwrite]
+```
+
+| Argument | Description |
+| --- | --- |
+| `catalog` | Local path or HTTPS URL of the STAC GeoParquet catalog. |
+| `--export-folder FOLDER` | Required. Folder for the exported layers and the log. |
+| `--where SQL` | DuckDB expression that selects catalog rows. Default: `contains(id, 'latest')`. |
+| `--href-field FIELD` | Dotted path of the column that holds each layer's GeoParquet URL. Default: `assets.parquet.href`. |
+| `--bbox-name NAME` | Export one named extent (see [Named Bboxes](#named-bboxes)). Adds a lowercase subfolder, as `src.run_extract_geoparquet` does. |
+| `--extent WEST,SOUTH,EAST,NORTH` | Export one explicit CRS84 extent. |
+| `--geoparquet-version` | GeoParquet version to write. Default: `1.1`. See [GeoParquet Version](#geoparquet-version). |
+| `--antimeridian-bbox` | Write a `west > east` file bbox for data that wraps 180°. See [Antimeridian Bbox](#antimeridian-bbox). |
+| `--overwrite` | Replace existing outputs. Each file is replaced only once its new export is complete. |
+
+Without `--bbox-name` or `--extent`, every layer is exported for all the
+configured New Zealand extents (the mainland and outlying islands) in one
+file. There is no option to export without a bbox, and no `--extent-geopackage`.
+
+### Examples
+
+Export every `latest` layer for all New Zealand extents:
 
 ```powershell
 uv run python -m src.run_extract_stac_geoparquet `
@@ -370,7 +481,7 @@ uv run python -m src.run_extract_stac_geoparquet `
   --extent 174.7,-41.4,174.9,-41.2
 ```
 
-Use a named extent:
+Use a named extent with a remote STAC GeoParquet catalog:
 
 ```powershell
 uv run python -m src.run_extract_stac_geoparquet `
@@ -379,43 +490,84 @@ uv run python -m src.run_extract_stac_geoparquet `
   --bbox-name AUCKLAND_REGION
 ```
 
-Use `--href-field` for catalogs whose GeoParquet asset is stored under another
-dotted field path. For example:
+Use `--href-field` when the GeoParquet asset has another name, for example
+`--href-field assets.data.href`. Run `DESC SELECT * FROM '<catalog>.parquet'`
+in DuckDB to see the asset names.
 
-```powershell
---href-field assets.data.href
+### Selecting Rows With `--where`
+
+The `--where` value is the SQL expression after `WHERE`, and can use any
+column of the STAC GeoParquet catalog, such as `id`, `title` or
+`"linz:geospatial_category"`. Check a selection first by running it in DuckDB:
+
+```sql
+SELECT id, title
+FROM 'stac_examples/topo_stac_catalog.parquet'
+WHERE contains(id, 'latest');
 ```
 
-Existing outputs are protected. Add `--overwrite` to replace the selected
-layer files; the previous file is kept until the new one is complete.
-`--bbox-name` adds a lowercase subfolder to `--export-folder`, as it does for
-`src.run_extract_geoparquet`. Selected rows must have unique, filename-safe
-titles.
+The expression runs against a copy of the catalog with file and network
+access switched off, so it can filter rows but cannot read files or URLs.
+Semicolons are rejected, even inside quoted values. A query that selects no
+rows stops the run with an error.
 
-The `--where` value is the SQL expression after `WHERE`. It runs against a
-copy of the catalog with file and network access switched off, so it can
-filter on any catalog column but cannot read files or URLs. Semicolons are
-rejected, even inside quoted values. When the catalog is an HTTPS URL, its
-asset hrefs must be `https://` or `s3://`; a remote catalog that points at a
-local path is refused.
+Each selected row must have an `id`, a value in the `--href-field` column, and
+a `title` that is a safe file name (letters, digits, `.`, `_` and `-`).
+Titles must be unique, because each becomes the output file name.
 
-### Forest Typology Catalog
+When the catalog is an HTTPS URL, its asset hrefs must be `https://` or
+`s3://`; a remote STAC GeoParquet catalog that points at a local path is
+refused.
 
-Export the Forest Typology STAC items that intersect `NZ_MAINLAND` from the
-Source Cooperative catalog:
+### Output And Log
+
+Outputs are written directly into the export folder, named from each row's
+`title`, with no URL data path subfolder:
+
+```text
+exports\topo\
+├── airport.parquet
+├── land_cover_line.parquet
+└── extract_stac_geoparquet.log
+```
+
+With `--bbox-name AUCKLAND_REGION`, they go in `exports\topo\auckland_region\`
+instead. The log records the catalog, the `WHERE` expression, each exported
+layer with its source URL, the `COPY` SQL, and any skipped layers.
+
+Existing outputs are protected: the run stops at the first output that already
+exists unless `--overwrite` is given.
+
+### Projected Layers Are Skipped
+
+Bboxes are longitude/latitude degrees, so they match no rows in a layer stored
+in projected coordinates such as NZTM2000 (EPSG:2193). Before exporting, the
+tool reads each source's GeoParquet bbox. A projected layer is skipped with a
+message, and the run continues with the other layers:
+
+```text
+Skipped nztopo50_grid: its source uses projected coordinates, so a longitude/latitude bbox would match no rows (https://.../nztopo50_grid.parquet)
+Skipped 1 projected layer(s) that cannot use a bbox filter: nztopo50_grid. ...
+```
+
+Because this tool always applies a bbox, it cannot export these layers.
+Export them with `src.run_extract_geoparquet` without a spatial option, or
+download the source file directly. To find them in advance, query the
+projection of each asset (see
+[README_DUCKDB_SQL.md](README_DUCKDB_SQL.md#find-each-layers-projection-epsg-code)).
+
+### Add The Outputs To A DuckDB Catalog
+
+This tool does not create a DuckDB catalog. To query the exported layers as
+views, run `src.run_extract_geoparquet` with `--catalog-folder` on the output
+folder afterwards (see
+[DuckDB Catalog Of Existing Local GeoParquet Files](#duckdb-catalog-of-existing-local-geoparquet-files)):
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
-  --layer-names items `
-  --url-data-path forest-typology-catalogs-source_coop `
-  --bbox-name NZ_MAINLAND `
-  --export-folder exports
+  --catalog-folder exports\topo `
+  --catalog-name topo_layers.duckdb
 ```
-
-This reads
-`https://data.source.coop/epoch/forest-typology-2020/v2_beta/items.parquet`
-and writes
-`exports/nz_mainland/forest-typology-catalogs-source_coop/items.parquet`.
 
 ## Split Geometry Types
 
@@ -481,8 +633,7 @@ uv run python -m src.run_extract_geoparquet `
 ```
 
 ```text
-Exported airport to exports
-ztopodevirport.parquet
+Exported airport to exports\nztopo\airport.parquet
 Wrote antimeridian bbox for airport: 167.6368324,-46.90131874,-176.4462348,-35.06312295
 ```
 

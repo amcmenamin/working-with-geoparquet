@@ -1,12 +1,20 @@
-# User Guide: Create STAC GeoParquet
+# User Guide: Create A STAC GeoParquet Catalog
 
-This guide covers `create_parquet_stac.py`, which reads STAC JSON documents
-(Catalogs, Collections and Items) and writes them into a single
-STAC GeoParquet file. The command-line entry point is `run_create_stac.py`.
+This guide covers `src.run_create_stac` (code in `create_parquet_stac.py`),
+which reads STAC JSON documents (Catalogs, Collections and Items) and writes
+them into a single **STAC GeoParquet catalog**: one `.parquet` file.
 
 The output is a metadata-only index: it records where data lives (asset
 hrefs), what area it covers (geometry and bbox) and when it applies
 (datetimes). It does not copy the underlying rasters or GeoParquet data.
+
+This is not the **DuckDB catalog** (`.duckdb` database of views) that
+`src.run_extract_geoparquet` creates; see
+[USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md) and
+[Two Kinds Of Catalog](README.md#two-kinds-of-catalog). In this guide,
+**Catalog** with a capital C means a STAC Catalog JSON document, and options
+such as `--catalog-depth` and `--recursive-catalogs` refer to the STAC
+Catalog being read.
 
 Run the commands in this guide from the `cloud_to_geoparquet` project root.
 
@@ -21,6 +29,7 @@ Run the commands in this guide from the `cloud_to_geoparquet` project root.
 - [Worked Examples](#worked-examples)
 - [Output File](#output-file)
 - [Querying The Output](#querying-the-output)
+- [Next Step: Extract The Layers](#next-step-extract-the-layers)
 - [Errors, Warnings And Skipped Rows](#errors-warnings-and-skipped-rows)
 - [Using The Python API](#using-the-python-api)
 - [References](#references)
@@ -53,6 +62,9 @@ uv run python -m src.run_create_stac `
 
 The command prints the output path when it finishes. Progress is written to
 the console and to a log file beside the output (`linz-collections.log`).
+
+The output holds only metadata. To export the features of the layers it lists,
+see [Next Step: Extract The Layers](#next-step-extract-the-layers).
 
 ## STAC Concepts Used By The Tool
 
@@ -92,12 +104,12 @@ run_create_stac source output [--overwrite]
 | `output` | Destination `.parquet` path. Parent folders are created if needed. |
 | `--overwrite` | Replace the output if it already exists. The previous file is kept until the new one is complete. Without it, an existing file is kept and the command exits with an error. |
 | `--source-proj-code CRS` | CRS for non-CRS84 Collection bboxes, such as `EPSG:2193`. When omitted, a single asset `proj:code` is used when available. |
-| `--catalog-depth collection` | Default. Write one row per Collection, using the Collection's `assets`. |
+| `--catalog-depth collection` | Default. Write one row per Collection, using the Collection's `assets`. "Catalog" here means the STAC Catalog being read, not a DuckDB catalog. |
 | `--catalog-depth item` | Follow each Collection's `rel=item` links and write one row per Item, using the Item's `assets`. |
 | `--recursive-catalogs` | Follow child Catalog links at every level, processing each Catalog's Collections before its child Catalogs. |
 | `--href-match TEXT` | Require `TEXT` in starting Catalog child hrefs, using case-insensitive matching. Repeat the option to require every term. |
 | `--href-exclude TEXT` | Reject starting Catalog child hrefs containing `TEXT`. Repeat the option to reject hrefs matching any excluded term. |
-| `--inherit-collection-fields` | At Item depth, copy namespaced Collection fields plus `gsd`, `created`, and `updated` into every Item row. Item properties take precedence. |
+| `--no-inherit-collection-fields` | At Item depth, do not inherit Collection fields. By default, namespaced Collection fields plus `gsd`, `created`, and `updated` are inherited; Item properties take precedence. |
 | `--workers N` | Load independent Collection and Item JSON documents with up to `N` workers. Default: `1` (serial). |
 
 When a Collection bbox is outside CRS84, the converter uses a single
@@ -164,7 +176,7 @@ The default mode is shallow and fast. It looks at the root Catalog's
 2. **The root has only Catalog children ("layer Catalogs").** Each child
    Catalog is loaded, and its direct `collection.json` children are read.
    Deeper Catalogs below a layer Catalog are not followed. This suits the
-   LINZ GeoParquet Catalog, where each layer has a `latest` Collection plus
+   LINZ GeoParquet STAC Catalog, where each layer has a `latest` Collection plus
    historical Catalogs.
 
    ```text
@@ -227,7 +239,7 @@ which `assets` are recorded.
 ### `--catalog-depth collection` (default)
 
 One row per Collection. Use this when the data file hangs directly off the
-Collection, as in the LINZ GeoParquet Catalog:
+Collection, as in the LINZ GeoParquet STAC Catalog:
 
 ```json
 "assets": {
@@ -291,11 +303,10 @@ Each row uses the Item's own `id`, `collection`, `geometry`, `bbox`, `links`
 and `assets`. Every key in the Item's `properties` (for example `datetime`,
 `proj:epsg`, `gsd`) becomes a top-level column.
 
-Add `--inherit-collection-fields` when Item rows also need Collection metadata.
-It copies all namespaced Collection fields, such as `linz:region` and
-`linz:slug`, plus `gsd`, `created`, and `updated` into every Item row. If an
-Item contains a property with the same name, the Item's value is retained.
-Without the option, Item rows contain only Item properties.
+By default, Item rows also inherit Collection metadata: all namespaced Collection 
+fields (such as `linz:region` and `linz:slug`), plus `gsd`, `created`, and `updated`. 
+If an Item contains a property with the same name, the Item's value is retained.
+Use `--no-inherit-collection-fields` to exclude Collection metadata from Item rows.
 
 For example, this writes Carterton RGB Item rows with the Collection metadata
 inherited:
@@ -308,7 +319,6 @@ uv run python -m src.run_create_stac `
   --href-match carterton_2025 `
   --href-exclude rgbnir `
   --catalog-depth item `
-  --inherit-collection-fields `
   --workers 8 `
   --overwrite
 ```
@@ -455,7 +465,7 @@ Each run writes two files:
 
 | File | Contents |
 | --- | --- |
-| `<name>.parquet` | STAC GeoParquet, ZSTD-compressed |
+| `<name>.parquet` | The STAC GeoParquet catalog, ZSTD-compressed |
 | `<name>.log` | Timestamped progress, warnings and errors for the run |
 
 The Parquet file carries two key-value metadata entries:
@@ -524,22 +534,33 @@ Asset column names depend on the source: `assets.parquet` for LINZ GeoParquet,
 `assets.visual` for LINZ imagery, and the asset key used by each Digital Atlas
 Item. Run `DESCRIBE SELECT * FROM '<file>.parquet'` to see them.
 
-### DuckDB SQL Example - STAC Catalog
+### Query STAC GeoParquet Catalogs Through A DuckDB Catalog
 
-To query STAC GeoParquet files by view name, first catalog the folder that
-holds them with the extractor's `--catalog-folder` option (see
-[USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md#option-3-catalog-an-existing-local-folder)):
+The queries above read each STAC GeoParquet file by path. To query them by
+name instead, add the folder that holds them to a DuckDB catalog with the
+extractor's `--catalog-folder` option (see
+[USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md#option-3-duckdb-catalog-of-an-existing-local-folder)).
+This is a second, separate step; `src.run_create_stac` does not create a
+DuckDB catalog.
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
   --catalog-folder stac_examples
 ```
 
-This creates `stac_examples\catalog.duckdb`, with one view per file. For
-example, `nz_imagery_rgbnir.parquet` becomes the `nz_imagery_rgbnir` view.
+This creates the DuckDB catalog `stac_examples\catalog.duckdb`, with one view
+per STAC GeoParquet file. For example, `nz_imagery_rgbnir.parquet` becomes the
+`nz_imagery_rgbnir` view.
 
-Open the catalog database with DuckDB (`duckdb stac_examples\catalog.duckdb`),
-then query the `nz_imagery_rgbnir` view:
+The views use relative paths, so open the DuckDB catalog from its own folder
+(see [Relative Paths](USER_GUIDE.md#relative-paths)):
+
+```powershell
+cd stac_examples
+duckdb catalog.duckdb
+```
+
+Then query the `nz_imagery_rgbnir` view:
 
 ```sql
 DESC nz_imagery_rgbnir;
@@ -577,17 +598,33 @@ FROM nz_imagery_rgbnir
 GROUP BY "linz:geographic_description";
 ```
 
-### DuckDB SQL Commands
+For more queries, command-line use and DuckDB shell commands, see
+[README_DUCKDB_SQL.md](README_DUCKDB_SQL.md).
 
-These commands are available in the DuckDB interactive shell:
+## Next Step: Extract The Layers
 
-```text
-.help       -- Display help
-.schema     -- List database contents
-.last       -- Show the last query result
-.multiline  -- Display help for multiline input
-.quit       -- Exit DuckDB
+A STAC GeoParquet catalog only lists where each layer's data is. When its rows
+point at GeoParquet assets, as in the LINZ GeoParquet STAC Catalog,
+`src.run_extract_stac_geoparquet` exports the features inside a bbox from each
+selected layer:
+
+```powershell
+uv run python -m src.run_create_stac `
+  https://d1jzh93b1t1cv.cloudfront.net/data/catalog.json `
+  stac_examples\linz-collections.parquet `
+  --overwrite
+
+uv run python -m src.run_extract_stac_geoparquet `
+  stac_examples\linz-collections.parquet `
+  --export-folder exports\topo `
+  --where "title IN ('airport', 'building_point')" `
+  --bbox-name AUCKLAND_REGION
 ```
+
+Layers stored in projected coordinates, such as NZTM2000, are skipped with a
+message, because a longitude/latitude bbox cannot filter them. For every
+option, see
+[Extract Layers From A STAC GeoParquet Catalog](USER_GUIDE.md#extract-layers-from-a-stac-geoparquet-catalog).
 
 ## Errors, Warnings And Skipped Rows
 
@@ -614,7 +651,7 @@ source is wrong.
 | A Collection has no `extent.spatial.bbox` | Incomplete Collection. |
 | An Item property has the same name as a top-level field (`id`, `geometry`, `assets`, and so on) | Non-standard Item. |
 | A `collection.json` href loads as a non-Collection, or a child Catalog href loads as a non-Catalog | Mislabelled link. |
-| No Collections found below the Catalog | Wrong starting point, or every child was inaccessible. Try `--recursive-catalogs`. |
+| No Collections found below the Catalog | The message gives the reason: `--href-match` or `--href-exclude` removed every starting child link (they only filter the starting Catalog's own links), the child Catalogs have no direct Collections (try `--recursive-catalogs`), or the children could not be read. |
 | Output exists and `--overwrite` was not given | Add `--overwrite` or choose a new path. |
 | Output is open in another application | Close it (for example in QGIS or ArcGIS Pro) and rerun. |
 
@@ -662,5 +699,7 @@ Example Catalogs used in this guide:
 Related documentation:
 
 - [README.md](README.md): project overview, setup and tests
-- [USER_GUIDE.md](USER_GUIDE.md): GeoParquet layer extractor
-- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): DuckDB catalog options
+- [USER_GUIDE.md](USER_GUIDE.md): GeoParquet layer extractor, including
+  extracting layers from a STAC GeoParquet catalog
+- [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md): DuckDB catalog
+  options (a different kind of catalog)

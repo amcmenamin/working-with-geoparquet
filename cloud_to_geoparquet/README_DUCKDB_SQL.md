@@ -1,13 +1,23 @@
 # DuckDB SQL examples
 
-Useful SQL statements for exploring the GeoParquet files, tables and catalogs
-these tools produce. Run them in the DuckDB CLI (`duckdb my_catalog.duckdb`) or
-any DuckDB client.
+Useful SQL statements for exploring what these tools produce. Run them in the
+DuckDB CLI or any DuckDB client. The tools make two different kinds of
+catalog (see [Two Kinds Of Catalog](README.md#two-kinds-of-catalog)):
 
-The examples use a STAC GeoParquet table called `nz_imagery_rgbnir`. Replace it
-with the name of your own table or view.
+- **STAC GeoParquet catalog**: a `.parquet` file from `src.run_create_stac`.
+  Query it by path, for example `FROM 'nz_imagery_rgbnir.parquet'`, from any
+  DuckDB session.
+- **DuckDB catalog**: a `.duckdb` database of views from
+  `src.run_extract_geoparquet`. Open it with `duckdb my_catalog.duckdb` (from
+  its own folder, if it uses relative paths) and query views by name, for
+  example `FROM nz_imagery_rgbnir`.
 
-## Explore a STAC catalog
+The examples use `nz_imagery_rgbnir`: a STAC GeoParquet catalog
+(`nz_imagery_rgbnir.parquet`) added as a view to a DuckDB catalog with
+`--catalog-folder`. Without a DuckDB catalog, use
+`'nz_imagery_rgbnir.parquet'` in place of `nz_imagery_rgbnir`.
+
+## Explore a STAC GeoParquet catalog
 
 Describe the columns of a table or view:
 
@@ -53,6 +63,44 @@ FROM nz_imagery_rgbnir
 WHERE contains(assets.visual.href, 'BQ35');
 ```
 
+### Find each layer's projection (EPSG code)
+
+STAC assets can record their CRS in the `proj:code` field of the
+[projection extension](https://github.com/stac-extensions/projection). The
+field name contains a colon, so quote it. This example uses
+`nz_topographic_data`, a STAC GeoParquet catalog of the LINZ topographic
+layers, whose data file is the `parquet` asset:
+
+```sql
+SELECT title, assets.parquet."proj:code"
+FROM nz_topographic_data
+WHERE assets.parquet."proj:code" IS NOT NULL;
+```
+
+```text
+┌────────────────┬──────────────┐
+│     title      │  proj:code   │
+├────────────────┼──────────────┤
+│ airport        │ EPSG:4167    │
+│ bridge_line    │ EPSG:4167    │
+│ building       │ EPSG:4167    │
+│ ...            │ ...          │
+└────────────────┴──────────────┘
+```
+
+Count the layers in each projection, including those with no `proj:code`
+(shown as `NULL`):
+
+```sql
+SELECT assets.parquet."proj:code" AS epsg, count(*) AS layers
+FROM nz_topographic_data
+GROUP BY ALL
+ORDER BY layers DESC;
+```
+
+Asset names depend on the source: use `assets.visual` for LINZ imagery, for
+example. Run `DESC nz_topographic_data;` to see them.
+
 ### List distinct values
 
 ```sql
@@ -76,7 +124,7 @@ FROM read_parquet(
 );
 ```
 
-## List tables and views
+## List tables and views in a DuckDB catalog
 
 All tables and views in every attached database:
 
