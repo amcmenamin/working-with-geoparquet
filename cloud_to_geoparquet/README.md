@@ -19,6 +19,7 @@ This README is for developers. To run the tools, see:
 | [USER_GUIDE.md](USER_GUIDE.md) | Every extractor option, named bboxes, Docker and example runs |
 | [USER_GUIDE_CATALOG_OPTIONS.md](USER_GUIDE_CATALOG_OPTIONS.md) | Choosing between downloaded files, remote catalogs, local catalogs and DuckDB tables |
 | [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md) | Creating STAC GeoParquet and extracting layers from it |
+| [README_DUCKDB_SQL.md](README_DUCKDB_SQL.md) | Example DuckDB SQL for querying STAC tables, views and catalogs |
 | [src/README_CODE.md](src/README_CODE.md) | How the modules fit together |
 | [PYINSTALLER.md](PYINSTALLER.md) | Building the standalone executable |
 | [runtime-release/README.md](runtime-release/README.md) | Using the released executable |

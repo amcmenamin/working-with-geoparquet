@@ -1,6 +1,7 @@
 """Maintain a local DuckDB catalog of GeoParquet-backed views."""
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
@@ -44,14 +45,25 @@ class GeoParquetCatalog:
 		layer_name: str,
 		source_url: str,
 		extents: Iterable[CatalogExtent],
+		use_relative_paths: bool = False,
 	) -> CatalogEntry:
-		"""Create or replace a view and record metadata for a Parquet export."""
+		"""Create or replace a view and record metadata for a Parquet export.
+		
+		If use_relative_paths is True and files are co-located with the catalog,
+		use just the filename. Views must then be queried from the catalog's directory.
+		"""
 		source_path = Path(parquet_path).resolve()
 		if not source_path.is_file():
 			raise FileNotFoundError(f"GeoParquet export not found: {source_path}")
-		escaped_source_path = str(source_path).replace("'", "''")
+		catalog_dir = self.catalog_path.resolve().parent
+		# If files are co-located and relative paths are requested, use just the filename.
+		if use_relative_paths and source_path.parent == catalog_dir:
+			read_path = source_path.name
+		else:
+			read_path = str(source_path)
+		escaped_read_path = read_path.replace("'", "''")
 		select_query = (
-			f"SELECT * FROM read_parquet('{escaped_source_path}')"
+			f"SELECT * FROM read_parquet('{escaped_read_path}')"
 		)
 		return self._register(
 			select_query,
@@ -63,6 +75,7 @@ class GeoParquetCatalog:
 			extents,
 			record_download=True,
 			file_size_bytes=source_path.stat().st_size,
+			catalog_dir=catalog_dir if use_relative_paths and source_path.parent == catalog_dir else None,
 		)
 
 	def register_remote(
@@ -85,15 +98,25 @@ class GeoParquetCatalog:
 			record_download=False,
 		)
 
-	def register_existing(self, parquet_path: str | Path) -> CatalogEntry:
-		"""Register an existing local GeoParquet file without a download row."""
+	def register_existing(self, parquet_path: str | Path, use_relative_paths: bool = False) -> CatalogEntry:
+		"""Register an existing local GeoParquet file without a download row.
+		
+		If use_relative_paths is True and files are co-located with the catalog,
+		use just the filename. Views must then be queried from the catalog's directory.
+		"""
 		source_path = Path(parquet_path).resolve()
 		if not source_path.is_file():
 			raise FileNotFoundError(f"GeoParquet file not found: {source_path}")
 		view_name = source_path.stem
-		escaped_source_path = str(source_path).replace("'", "''")
+		catalog_dir = self.catalog_path.resolve().parent
+		# If files are co-located and relative paths are requested, use just the filename.
+		if use_relative_paths and source_path.parent == catalog_dir:
+			read_path = source_path.name
+		else:
+			read_path = str(source_path)
+		escaped_read_path = read_path.replace("'", "''")
 		select_query = (
-			f"SELECT * FROM read_parquet('{escaped_source_path}')"
+			f"SELECT * FROM read_parquet('{escaped_read_path}')"
 		)
 		extent = CatalogExtent(
 			f"{view_name.upper()}_EXTENT",
@@ -108,9 +131,10 @@ class GeoParquetCatalog:
 			"local",
 			(extent,),
 			record_download=False,
+			catalog_dir=catalog_dir if use_relative_paths and source_path.parent == catalog_dir else None,
 		)
 
-	def register_folder(self, folder: str | Path) -> tuple[CatalogEntry, ...]:
+	def register_folder(self, folder: str | Path, use_relative_paths: bool = False) -> tuple[CatalogEntry, ...]:
 		"""Register every top-level ``*.parquet`` file in a local folder."""
 		folder_path = Path(folder).resolve()
 		if not folder_path.is_dir():
@@ -125,7 +149,7 @@ class GeoParquetCatalog:
 			raise FileNotFoundError(
 				f"No .parquet files found in catalog folder: {folder_path}"
 			)
-		return tuple(self.register_existing(path) for path in parquet_paths)
+		return tuple(self.register_existing(path, use_relative_paths=use_relative_paths) for path in parquet_paths)
 
 	def _register(
 		self,
@@ -139,6 +163,7 @@ class GeoParquetCatalog:
 		*,
 		record_download: bool,
 		file_size_bytes: int | None = None,
+		catalog_dir: Path | None = None,
 	) -> CatalogEntry:
 		if not view_name:
 			raise ValueError("view_name must not be empty")
@@ -157,82 +182,120 @@ class GeoParquetCatalog:
 				)
 
 		self.catalog_path.parent.mkdir(parents=True, exist_ok=True)
-		connection = duckdb.connect(str(self.catalog_path))
-		try:
-			connection.execute("SET allow_asterisks_in_http_paths = true")
-			if source_kind == "remote":
-				connection.execute("INSTALL httpfs")
-				connection.execute("LOAD httpfs")
-			connection.execute("INSTALL spatial")
-			connection.execute("LOAD spatial")
-			connection.execute("BEGIN TRANSACTION")
-			self._create_metadata_tables(connection)
-			self._create_view(connection, select_query, view_name)
-			self._upsert_dataset(
-				connection,
-				view_name,
-				layer_name,
-				source_url,
-				source_location,
-				source_kind,
-			)
-			if record_download:
-				quoted_view_name = self._quote_identifier(view_name)
-				row_count = connection.execute(
-					f"SELECT count(*) FROM {quoted_view_name}"
-				).fetchone()[0]
-				connection.execute(
-					"""
-					INSERT INTO downloads (
-						view_name,
-						parquet_path,
-						file_size_bytes,
-						row_count
+		
+		# If using relative paths, do all operations in the catalog directory
+		if catalog_dir is not None:
+			original_dir = Path.cwd()
+			try:
+				os.chdir(str(catalog_dir))
+				connection = duckdb.connect(str(self.catalog_path))
+				try:
+					self._execute_register_operations(
+						connection, select_query, view_name, layer_name,
+						source_url, source_location, source_kind, record_download,
+						file_size_bytes, normalized_extents
 					)
-					VALUES (?, ?, ?, ?)
-					""",
-					[
-						view_name,
-						source_location,
-						file_size_bytes,
-						row_count,
-					],
+				finally:
+					connection.close()
+			finally:
+				os.chdir(str(original_dir))
+		else:
+			connection = duckdb.connect(str(self.catalog_path))
+			try:
+				self._execute_register_operations(
+					connection, select_query, view_name, layer_name,
+					source_url, source_location, source_kind, record_download,
+					file_size_bytes, normalized_extents
 				)
-			connection.execute(
-				"DELETE FROM extents WHERE view_name = ?",
-				[view_name],
-			)
-			connection.executemany(
-				"""
-				INSERT INTO extents (
-					view_name,
-					extent_index,
-					extent_name,
-					west,
-					south,
-					east,
-					north
-				)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-				""",
-				[
-					[
-						view_name,
-						index,
-						extent.extent_name,
-						*extent.bbox,
-					]
-					for index, extent in enumerate(
-						normalized_extents,
-						start=1,
-					)
-				],
-			)
-			connection.execute("COMMIT")
-		finally:
-			connection.close()
+			finally:
+				connection.close()
 
 		return CatalogEntry(self.catalog_path, view_name)
+
+	def _execute_register_operations(
+		self,
+		connection: duckdb.DuckDBPyConnection,
+		select_query: str,
+		view_name: str,
+		layer_name: str,
+		source_url: str,
+		source_location: str,
+		source_kind: str,
+		record_download: bool,
+		file_size_bytes: int | None,
+		normalized_extents: tuple,
+	) -> None:
+		"""Execute all registration operations on the connection."""
+		connection.execute("SET allow_asterisks_in_http_paths = true")
+		if source_kind == "remote":
+			connection.execute("INSTALL httpfs")
+			connection.execute("LOAD httpfs")
+		connection.execute("INSTALL spatial")
+		connection.execute("LOAD spatial")
+		connection.execute("BEGIN TRANSACTION")
+		self._create_metadata_tables(connection)
+		self._create_view(connection, select_query, view_name)
+		self._upsert_dataset(
+			connection,
+			view_name,
+			layer_name,
+			source_url,
+			source_location,
+			source_kind,
+		)
+		if record_download:
+			quoted_view_name = self._quote_identifier(view_name)
+			row_count = connection.execute(
+				f"SELECT count(*) FROM {quoted_view_name}"
+			).fetchone()[0]
+			connection.execute(
+				"""
+				INSERT INTO downloads (
+					view_name,
+					parquet_path,
+					file_size_bytes,
+					row_count
+				)
+				VALUES (?, ?, ?, ?)
+				""",
+				[
+					view_name,
+					source_location,
+					file_size_bytes,
+					row_count,
+				],
+			)
+		connection.execute(
+			"DELETE FROM extents WHERE view_name = ?",
+			[view_name],
+		)
+		connection.executemany(
+			"""
+			INSERT INTO extents (
+				view_name,
+				extent_index,
+				extent_name,
+				west,
+				south,
+				east,
+				north
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			""",
+			[
+				[
+					view_name,
+					index,
+					extent.extent_name,
+					*extent.bbox,
+				]
+				for index, extent in enumerate(
+					normalized_extents,
+					start=1,
+				)
+			],
+		)
+		connection.execute("COMMIT")
 
 	@staticmethod
 	def _create_metadata_tables(connection: duckdb.DuckDBPyConnection) -> None:
@@ -297,6 +360,7 @@ class GeoParquetCatalog:
 		connection.execute(
 			f"CREATE OR REPLACE VIEW {quoted_view_name} AS {select_query}"
 		)
+
 
 	@staticmethod
 	def _quote_identifier(identifier: str) -> str:

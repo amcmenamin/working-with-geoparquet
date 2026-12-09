@@ -1,0 +1,219 @@
+# DuckDB SQL examples
+
+Useful SQL statements for exploring the GeoParquet files, tables and catalogs
+these tools produce. Run them in the DuckDB CLI (`duckdb my_catalog.duckdb`) or
+any DuckDB client.
+
+The examples use a STAC GeoParquet table called `nz_imagery_rgbnir`. Replace it
+with the name of your own table or view.
+
+## Explore a STAC catalog
+
+Describe the columns of a table or view:
+
+```sql
+DESC nz_imagery_rgbnir;
+```
+
+Preview some LINZ STAC properties. Column names that contain a colon, such as
+`linz:region`, must be in double quotes:
+
+```sql
+SELECT "linz:geospatial_category", "linz:region", "linz:slug", "linz:geographic_description"
+FROM nz_imagery_rgbnir
+LIMIT 10;
+```
+
+### Filter
+
+By region:
+
+```sql
+SELECT "linz:geospatial_category", "linz:region", "linz:slug", "linz:geographic_description"
+FROM nz_imagery_rgbnir
+WHERE "linz:region" = 'auckland';
+```
+
+By part of the slug, for example every dataset from 2024:
+
+```sql
+SELECT "linz:geospatial_category", "linz:region", "linz:slug", "linz:geographic_description"
+FROM nz_imagery_rgbnir
+WHERE contains("linz:slug", '2024');
+```
+
+### Query nested asset fields
+
+STAC assets are stored as nested structs. Use dot notation to reach a field,
+for example the `href` of the `visual` asset for tiles in map sheet `BQ35`:
+
+```sql
+SELECT assets.visual.href
+FROM nz_imagery_rgbnir
+WHERE contains(assets.visual.href, 'BQ35');
+```
+
+### List distinct values
+
+```sql
+SELECT "linz:geographic_description"
+FROM nz_imagery_rgbnir
+GROUP BY "linz:geographic_description";
+```
+
+## Create a view over many Parquet files
+
+A view reads the files each time it is queried, so nothing is copied into the
+database. `filename = true` adds a `filename` column showing which file each
+row came from:
+
+```sql
+CREATE VIEW nz_imagery AS
+SELECT *
+FROM read_parquet(
+  'imagery_*.parquet',
+  filename = true
+);
+```
+
+## List tables and views
+
+All tables and views in every attached database:
+
+```sql
+SHOW ALL TABLES;
+```
+
+Views in the `main` schema, from the standard `information_schema`:
+
+```sql
+SELECT table_schema, table_name
+FROM information_schema.views
+WHERE table_schema = 'main'
+ORDER BY table_name;
+```
+
+All columns of `information_schema.views`:
+
+```sql
+SELECT *
+FROM information_schema.views;
+```
+
+The same information from DuckDB's own `duckdb_views()` function:
+
+```sql
+SELECT schema_name, view_name
+FROM duckdb_views();
+
+SELECT view_name
+FROM duckdb_views()
+WHERE schema_name = 'main';
+```
+
+Include the SQL that defines each view, useful for checking which Parquet
+files a catalog view points to:
+
+```sql
+SELECT schema_name, view_name, sql
+FROM duckdb_views();
+```
+
+## Run queries from the command line
+
+`duckdb` can run a query and exit without opening the interactive shell. Pass
+the database file (optional) and the SQL with `-c`.
+
+### Print or redirect the result
+
+Add an output format flag such as `-csv`, `-json` or `-markdown`, then redirect
+the output to a file:
+
+```bash
+duckdb my_catalog.duckdb -csv -c "SELECT * FROM nz_imagery_rgbnir;" > result.csv
+```
+
+Leave out the database file to query Parquet or CSV files directly with an
+in-memory database:
+
+```bash
+duckdb -json -c "SELECT * FROM 'imagery_2024.parquet' LIMIT 100;" > result.json
+```
+
+Column names such as `"linz:region"` need double quotes inside a
+double-quoted command, which each shell escapes differently. Put longer
+queries in a `.sql` file and run `duckdb my_catalog.duckdb -f query.sql`
+instead.
+
+Leave out `> result.csv` to print the result in the terminal.
+
+> **Windows PowerShell 5.1:** `>` writes UTF-16 files, which many tools cannot
+> read. Use `| Out-File -Encoding utf8 result.csv` instead, or use `COPY` (below).
+
+### Write a file with `COPY ... TO`
+
+`COPY` writes the file itself, so the result does not pass through the
+terminal. Use it for large results and for Parquet output:
+
+```bash
+# CSV with a header row
+duckdb my_catalog.duckdb -c "COPY (SELECT * FROM nz_imagery_rgbnir) TO 'result.csv' (HEADER, DELIMITER ',');"
+
+# Parquet
+duckdb my_catalog.duckdb -c "COPY (SELECT * FROM nz_imagery_rgbnir) TO 'result.parquet' (FORMAT parquet);"
+
+# JSON, one object per line (newline-delimited JSON)
+duckdb my_catalog.duckdb -c "COPY (SELECT * FROM nz_imagery_rgbnir) TO 'result.json' (FORMAT json);"
+```
+
+Notes:
+
+- `-json` prints a single JSON array; `COPY ... (FORMAT json)` writes one
+  object per line. Add `ARRAY true` to the `COPY` options for a single array.
+- CSV cannot hold nested STAC fields or geometry well. Select the fields you
+  need, for example `assets.visual.href`, and convert geometry to text with
+  `ST_AsText(geometry)` (needs `LOAD spatial;`).
+
+### Save output from the interactive shell
+
+Inside an interactive session, two dot commands control where results go and
+how they look:
+
+- **`.mode FORMAT`** sets how the shell formats query results. The default,
+  `duckbox`, draws a table sized to fit the terminal and hides rows and
+  columns that do not fit. Other modes include `csv`, `json`, `markdown`,
+  `line` (one value per line) and `list` (values separated by `|`). The mode
+  stays in effect until you change it.
+- **`.once FILE`** writes the output of the next query only to `FILE`, not to
+  the screen. Later queries print to the terminal again. To send every
+  following query to a file, use `.output FILE`, then `.output` on its own to
+  return to the terminal.
+
+Use them together to save one result as CSV:
+
+```sql
+.mode csv
+.once result.csv
+SELECT * FROM nz_imagery_rgbnir;
+.mode duckbox
+```
+
+The last line sets the display back to the default table.
+
+`COPY ... TO` also works inside the shell.
+
+## DuckDB CLI dot commands
+
+These are commands for the DuckDB command-line shell, not SQL. Type them at
+the `D` prompt without a trailing semicolon.
+
+| Command | What it does |
+| --- | --- |
+| `.help` | List all dot commands |
+| `.schema` | Show the `CREATE` statements for every table and view |
+| `.last` | Show the full result of the last query, when `SELECT *` did not show every column or row |
+| `.mode line` | Show one value per line, which helps with wide rows |
+| `.mode csv` | Show results as CSV (also `json`, `markdown`, `duckbox` for the default) |
+| `.once FILE` | Send the next query's output to `FILE` |
+| `.output FILE` | Send all following output to `FILE`; `.output` on its own goes back to the terminal |
+| `.quit` | Exit the shell |

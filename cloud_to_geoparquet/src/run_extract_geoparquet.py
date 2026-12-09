@@ -185,6 +185,16 @@ def parse_arguments() -> argparse.Namespace:
 		help="Create or update catalog.duckdb beside each GeoParquet export.",
 	)
 	parser.add_argument(
+		"--use-relative-paths",
+		action="store_true",
+		help=(
+			"Use relative filenames in catalog views when parquet files are "
+			"co-located with the catalog. Views must then be queried from the "
+			"catalog's directory. Makes catalogs portable. Requires --create-catalog "
+			"or --catalog-only."
+		),
+	)
+	parser.add_argument(
 		"--catalog-only",
 		action="store_true",
 		help="Create filtered remote-backed catalog views without exporting files.",
@@ -296,6 +306,11 @@ def parse_arguments() -> argparse.Namespace:
 		parser.error(
 			"--overwrite applies to GeoParquet exports and --catalog-folder"
 		)
+	
+	# When using --catalog-folder, default to relative paths unless explicitly overridden
+	if arguments.catalog_folder is not None and not arguments.use_relative_paths:
+		arguments.use_relative_paths = True
+	
 	return arguments
 
 
@@ -315,7 +330,7 @@ def main() -> int:
 				) from None
 			print(f"Deleted existing catalog: {catalog_path}")
 		entries = GeoParquetCatalog(catalog_path).register_folder(
-			arguments.catalog_folder
+			arguments.catalog_folder, use_relative_paths=arguments.use_relative_paths
 		)
 		for entry in entries:
 			print(
@@ -503,6 +518,7 @@ def main() -> int:
 						layer.layer_name,
 						layer.parquet_url,
 						catalog_extents,
+						use_relative_paths=arguments.use_relative_paths,
 					)
 				except duckdb.Error as error:
 					report_layer_failure(layer.output_table_name, error)
@@ -531,6 +547,7 @@ def main() -> int:
 							layer.layer_name,
 							layer.parquet_url,
 							catalog_extents,
+							use_relative_paths=arguments.use_relative_paths,
 						)
 						print(
 							f"Cataloged {split_output_path.name} as "
