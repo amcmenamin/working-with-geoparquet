@@ -119,6 +119,56 @@ SELECT schema_name, view_name, sql
 FROM duckdb_views();
 ```
 
+## Inspect GeoParquet metadata
+
+A GeoParquet file stores its geometry column, encoding, geometry types, bbox
+and CRS as JSON under the `geo` key of the Parquet file metadata.
+`parquet_kv_metadata()` returns keys and values as `BLOB`; `decode()` turns
+the value into text.
+
+Show the metadata:
+
+```sql
+SELECT json_pretty(decode(value)::JSON) AS geo_json
+FROM parquet_kv_metadata('airport.parquet')
+WHERE key = 'geo';
+```
+
+Pick out single fields:
+
+```sql
+SELECT
+  decode(value)::JSON ->> '$.version'                       AS geoparquet_version,
+  decode(value)::JSON ->> '$.primary_column'                AS geometry_column,
+  decode(value)::JSON -> '$.columns.geometry.geometry_types' AS geometry_types,
+  decode(value)::JSON -> '$.columns.geometry.bbox'           AS bbox,
+  decode(value)::JSON ->> '$.columns.geometry.crs.id.code'  AS epsg
+FROM parquet_kv_metadata('airport.parquet')
+WHERE key = 'geo';
+```
+
+Save the formatted metadata to a text file:
+
+```sql
+COPY (
+  SELECT json_pretty(decode(value)::JSON)
+  FROM parquet_kv_metadata('airport.parquet')
+  WHERE key = 'geo'
+)
+TO 'airport_geo.txt'
+(HEADER false, QUOTE '', ESCAPE '');
+```
+
+`COPY` writes a `.txt` file as CSV. These options make it write the text
+exactly as it is. Without them the file starts with a header row (the whole
+SQL expression), and the JSON is put in quotes with every quote inside it
+doubled. The file content is valid JSON, so you can name it `.json`, but keep
+`FORMAT csv` in the options: a `.json` name on its own makes `COPY` write
+JSON format, which rejects `HEADER`.
+
+`CAST(value AS VARCHAR)` does not work in place of `decode(value)`: it shows
+each `"` as `\x22`, so the result is not valid JSON.
+
 ## Run queries from the command line
 
 `duckdb` can run a query and exit without opening the interactive shell. Pass
