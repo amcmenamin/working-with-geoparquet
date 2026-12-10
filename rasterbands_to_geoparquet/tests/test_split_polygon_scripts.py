@@ -499,3 +499,198 @@ def test_union_touching_matches_tree_predicate_grouping() -> None:
         "value",
     )
     assert len(merged) == 6
+
+
+def test_smooth_tolerance_matches_merge_simplification() -> None:
+    from src.vector.crs import simplify_polygons_metric
+
+    polygons = _staircase_coverage(32760)
+
+    smoothed = smooth_polygons(polygons, tolerance=10.0, iterations=0)
+    simplified = simplify_polygons_metric(polygons, 10.0)
+
+    assert smoothed.crs == polygons.crs
+    assert len(smoothed) == len(simplified)
+    assert all(
+        a.equals_exact(b, 0)
+        for a, b in zip(smoothed.geometry, simplified.geometry)
+    )
+
+
+def test_smooth_keeps_metric_source_coordinates_without_reprojection() -> None:
+    polygons = gpd.GeoDataFrame(
+        {"value": [1]},
+        geometry=[box(500_000.5, 5_800_000.5, 500_100.5, 5_800_100.5)],
+        crs="EPSG:32759",
+    )
+
+    result = smooth_polygons(polygons, iterations=0)
+
+    assert result.crs == polygons.crs
+    assert result.geometry.iloc[0].equals_exact(polygons.geometry.iloc[0], 0)
+
+
+def test_folder_output_path_resolves_folder_file_and_default(tmp_path: Path) -> None:
+    from src.vector.merge_polygons import folder_output_path
+
+    assert folder_output_path(tmp_path, "forest") == (
+        tmp_path / "merge" / "merged_forest.gpkg"
+    )
+    assert folder_output_path(tmp_path, "forest", tmp_path / "out") == (
+        tmp_path / "out" / "merged_forest.gpkg"
+    )
+    assert folder_output_path(tmp_path, "forest", tmp_path / "x.GPKG") == (
+        tmp_path / "x.GPKG"
+    )
+
+
+def _write_sheet(path: Path, x: float) -> None:
+    gpd.GeoDataFrame(
+        {"value": [1]},
+        geometry=[box(1_750_000 + x, 5_430_000, 1_750_010 + x, 5_430_010)],
+        crs="EPSG:2193",
+    ).to_file(path, layer="crops_agroforestry", driver="GPKG")
+
+
+def test_merge_cli_folder_input_writes_to_output_folder(tmp_path: Path) -> None:
+    from src.vector.merge_polygons import main as merge_main
+
+    _write_sheet(tmp_path / "a.gpkg", 0)
+    _write_sheet(tmp_path / "b.gpkg", 10)
+    output_folder = tmp_path / "results"
+
+    exit_code = merge_main([
+        "--input-path", str(tmp_path),
+        "--output-path", str(output_folder),
+        "--input-layer", "crops_agroforestry",
+        "--class-field", "value",
+    ])
+
+    assert exit_code == 0
+    output = output_folder / "merged_crops_agroforestry.gpkg"
+    assert len(gpd.read_file(output, layer="crops_agroforestry")) == 1
+    assert (output_folder / "merged_crops_agroforestry_merge_polygons.log").is_file()
+
+
+def test_merge_cli_folder_input_defaults_to_merge_subfolder(tmp_path: Path) -> None:
+    from src.vector.merge_polygons import main as merge_main
+
+    _write_sheet(tmp_path / "a.gpkg", 0)
+    _write_sheet(tmp_path / "b.gpkg", 10)
+
+    for _ in range(2):  # the second run must not read the first run's output
+        exit_code = merge_main([
+            "--input-path", str(tmp_path),
+            "--input-layer", "crops_agroforestry",
+            "--class-field", "value",
+            "--overwrite",
+        ])
+        assert exit_code == 0
+
+    output = tmp_path / "merge" / "merged_crops_agroforestry.gpkg"
+    assert len(gpd.read_file(output, layer="crops_agroforestry")) == 1
+
+
+def _write_two_layer_sheet(path: Path, x: float) -> None:
+    for index, layer in enumerate(("primary_forest", "plantation_forest")):
+        gpd.GeoDataFrame(
+            {"value": [1]},
+            geometry=[box(1_750_000 + x, 5_430_000, 1_750_010 + x, 5_430_010)],
+            crs="EPSG:2193",
+        ).to_file(path, layer=layer, driver="GPKG", mode="w" if index == 0 else "a")
+
+
+def test_merge_cli_folder_runs_collect_layers_in_one_database(
+    tmp_path: Path,
+) -> None:
+    from src.vector.merge_polygons import main as merge_main
+
+    _write_two_layer_sheet(tmp_path / "a.gpkg", 0)
+    _write_two_layer_sheet(tmp_path / "b.gpkg", 10)
+    database = tmp_path / "data.gpkg"  # inside the input folder on purpose
+
+    def run(layer: str, *extra: str) -> int:
+        return merge_main([
+            "--input-path", str(tmp_path),
+            "--output-path", str(database),
+            "--input-layer", layer,
+            "--class-field", "value",
+            *extra,
+        ])
+
+    assert run("primary_forest") == 0
+    assert run("plantation_forest") == 0
+    assert gpd.list_layers(database)["name"].tolist() == [
+        "primary_forest",
+        "plantation_forest",
+    ]
+    # The database is never read as an input, so each layer merges once.
+    assert len(gpd.read_file(database, layer="primary_forest")) == 1
+
+    # An existing layer needs --overwrite, and other layers are kept.
+    assert run("primary_forest") == 1
+    assert run("primary_forest", "--overwrite") == 0
+    assert sorted(gpd.list_layers(database)["name"]) == [
+        "plantation_forest",
+        "primary_forest",
+    ]
+    assert len(gpd.read_file(database, layer="primary_forest")) == 1
+
+
+def test_smooth_cli_adds_layers_to_existing_database(tmp_path: Path) -> None:
+    from src.vector.smooth_polygons import main as smooth_main
+
+    source = tmp_path / "merged.gpkg"
+    _write_two_layer_sheet(source, 0)
+    database = tmp_path / "data.gpkg"
+    gpd.GeoDataFrame(
+        {"note": ["keep"]}, geometry=[box(0, 0, 1, 1)], crs="EPSG:2193"
+    ).to_file(database, layer="unrelated", driver="GPKG")
+
+    def run(*extra: str) -> int:
+        return smooth_main([
+            "--input-path", str(source),
+            "--output-path", str(database),
+            *extra,
+        ])
+
+    assert run() == 0
+    assert sorted(gpd.list_layers(database)["name"]) == [
+        "plantation_forest",
+        "primary_forest",
+        "unrelated",
+    ]
+
+    # Existing smoothed layers need --overwrite; other layers are kept.
+    assert run() == 1
+    assert run("--overwrite") == 0
+    assert sorted(gpd.list_layers(database)["name"]) == [
+        "plantation_forest",
+        "primary_forest",
+        "unrelated",
+    ]
+    assert gpd.read_file(database, layer="unrelated")["note"].tolist() == ["keep"]
+
+
+@pytest.mark.parametrize("command", ["merge", "smooth"])
+def test_cli_rejects_output_path_without_gpkg_extension(
+    tmp_path: Path,
+    command: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.vector.merge_polygons import main as merge_main
+    from src.vector.smooth_polygons import main as smooth_main
+
+    source = tmp_path / "input.gpkg"
+    _write_two_layer_sheet(source, 0)
+    output = tmp_path / "merge"
+    arguments = ["--input-path", str(source), "--output-path", str(output)]
+
+    if command == "merge":
+        exit_code = merge_main([*arguments, "--class-field", "value"])
+    else:
+        exit_code = smooth_main(arguments)
+
+    assert exit_code == 1
+    assert "Output must be a .gpkg file" in capsys.readouterr().err
+    assert not output.exists()

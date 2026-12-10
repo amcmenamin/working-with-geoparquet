@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -137,6 +138,29 @@ def _require_finite(frame: gpd.GeoDataFrame, operation: str) -> None:
         )
 
 
+DEFAULT_OUTPUT_FOLDER_NAME = "merge"
+
+
+def folder_output_path(
+    input_folder: str | Path,
+    input_layer: str,
+    output_path: str | Path | None = None,
+) -> Path:
+    """Resolve the output GeoPackage for a folder merge.
+
+    ``output_path`` may be a ``.gpkg`` file, or a folder that receives
+    ``merged_<input_layer>.gpkg``. Without one, the folder defaults to
+    ``<input_folder>/merge``.
+    """
+    file_name = f"merged_{input_layer}.gpkg"
+    if output_path is None:
+        return Path(input_folder) / DEFAULT_OUTPUT_FOLDER_NAME / file_name
+    path = Path(output_path)
+    if path.suffix.lower() == ".gpkg":
+        return path
+    return path / file_name
+
+
 def merge_folder_geopackages(
     input_folder: str | Path,
     output_path: str | Path,
@@ -154,6 +178,11 @@ def merge_folder_geopackages(
     Each layer is reprojected to the metric ``processing_crs``, merged and
     simplified there (``simplify_tolerance`` is in metres), and only then
     transformed to ``target_crs``.
+
+    The result is written as one layer of ``output_path``. An existing output
+    GeoPackage is kept and the layer is added to it, so repeated runs can
+    collect several layers in one database. An existing layer of the same
+    name is replaced only when ``overwrite`` is true.
     """
     source_folder = Path(input_folder)
     destination = Path(output_path)
@@ -161,11 +190,21 @@ def merge_folder_geopackages(
         raise NotADirectoryError(f"Input folder does not exist: {source_folder}")
     if not input_layer:
         raise ValueError("--input-layer is required when --input-path is a folder")
-    if destination.exists() and not overwrite:
-        raise FileExistsError(
-            f"Output GeoPackage already exists: {destination}; "
-            "pass --overwrite to replace it"
-        )
+    target_layer = output_layer or input_layer
+    if destination.exists():
+        if not destination.is_file():
+            raise FileExistsError(
+                f"Output path exists and is not a GeoPackage: {destination}"
+            )
+        if target_layer in gpd.list_layers(destination)["name"].tolist():
+            if not overwrite:
+                raise FileExistsError(
+                    f"Layer '{target_layer}' already exists in GeoPackage "
+                    f"{destination}; pass --overwrite to replace it"
+                )
+            logger.info("Replacing layer %s in %s", target_layer, destination)
+        else:
+            logger.info("Adding layer %s to %s", target_layer, destination)
     try:
         target = CRS.from_user_input(target_crs)
     except Exception as error:
@@ -235,8 +274,6 @@ def merge_folder_geopackages(
     _require_finite(
         output, f"Reprojecting from {processing.to_string()} to {target.to_string()}"
     )
-    target_layer = output_layer or input_layer
-
     destination.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(
         prefix=f"{destination.stem}_process_",
@@ -247,7 +284,9 @@ def merge_folder_geopackages(
         temporary_path = Path(temporary_file.name)
     temporary_path.unlink()
     try:
-        write_layer(output, temporary_path, target_layer)
+        if destination.is_file():
+            shutil.copy2(destination, temporary_path)
+        write_layer(output, temporary_path, target_layer, mode="w")
         os.replace(temporary_path, destination)
     except BaseException:
         temporary_path.unlink(missing_ok=True)
@@ -363,8 +402,10 @@ def _parser() -> argparse.ArgumentParser:
         "--output-path",
         type=Path,
         help=(
-            "Output GeoPackage. Required for file input; defaults to "
-            "merged_<input-layer>.gpkg in a folder input."
+            "Output GeoPackage. Required for file input. For folder input, "
+            "give a .gpkg file, which is created or has the layer added to "
+            "it, or an output folder, which receives "
+            "merged_<input-layer>.gpkg (default folder: <input-path>/merge)."
         ),
     )
     parser.add_argument(
@@ -404,14 +445,16 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     output_path = args.output_path
-    if args.input_path.is_dir() and output_path is None:
+    if args.input_path.is_dir():
         if not args.input_layer:
             print(
                 "Error: --input-layer is required when --input-path is a folder",
                 file=sys.stderr,
             )
             return 1
-        output_path = args.input_path / f"merged_{args.input_layer}.gpkg"
+        output_path = folder_output_path(
+            args.input_path, args.input_layer, output_path
+        )
     if output_path is None:
         print("Error: --output-path is required for GeoPackage file input", file=sys.stderr)
         return 1

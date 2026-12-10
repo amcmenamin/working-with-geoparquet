@@ -23,7 +23,7 @@ from src.vector.geopackage_processing import (
     logger,
     process_geopackage,
 )
-from src.vector.crs import metric_crs
+from src.vector.crs import is_metric, metric_crs, simplify_polygons_metric
 
 
 def smooth_geometry(geometry: BaseGeometry, iterations: int) -> BaseGeometry:
@@ -54,10 +54,15 @@ def smooth_polygons(
     iterations: int | None = 1,
     processing_crs: str | int = "EPSG:2193",
 ) -> gpd.GeoDataFrame:
-    """Process polygons in a metric CRS and restore their original CRS.
+    """Coverage-simplify and Chaikin-smooth polygons in a metric CRS.
 
-    ``tolerance`` is in metres. ``iterations`` of ``0`` or ``None`` simplifies
-    without Chaikin smoothing.
+    Simplification uses :func:`src.vector.crs.simplify_polygons_metric`, the
+    same step as ``merge-polygons --simplify-tolerance``: ``tolerance`` is in
+    metres, invalid results are repaired, and collapsed features are dropped.
+    ``iterations`` of ``0`` or ``None`` simplifies without smoothing.
+
+    Data already in a metric CRS is processed in place; otherwise it is
+    processed in ``processing_crs``. Output is returned in the source CRS.
     """
     if tolerance < 0:
         raise ValueError("tolerance must be non-negative")
@@ -65,22 +70,29 @@ def smooth_polygons(
         raise ValueError("smoothing iterations must be 0 or more")
     if polygons.crs is None:
         raise ValueError("Input polygons have no source spatial reference")
-    target = metric_crs(processing_crs)
-
+    processing = metric_crs(processing_crs)
     source = CRS.from_user_input(polygons.crs)
-    logger.info(
-        "Smoothing source CRS: %s; processing CRS: %s",
-        source.to_string(),
-        target.to_string(),
+    working_crs = source if is_metric(source) else processing
+
+    output = simplify_polygons_metric(
+        polygons,
+        tolerance,
+        processing_crs=processing_crs,
     )
-    output = polygons.to_crs(target)
-    output.geometry = output.geometry.simplify_coverage(tolerance)
-    if iterations:
-        output.geometry = output.geometry.apply(
-            smooth_geometry,
-            iterations=iterations,
-        )
-    return output.to_crs(source)
+    if not iterations or output.empty:
+        return output
+
+    logger.info(
+        "Smoothing %s polygons with %s Chaikin iteration(s) in %s",
+        len(output),
+        iterations,
+        working_crs.to_string(),
+    )
+    working = output if working_crs == source else output.to_crs(working_crs)
+    working = working.set_geometry(
+        working.geometry.apply(smooth_geometry, iterations=iterations)
+    )
+    return working if working_crs == source else working.to_crs(source)
 
 
 @dataclass(frozen=True)
@@ -132,7 +144,11 @@ def _parser() -> argparse.ArgumentParser:
         "--tolerance",
         type=float,
         default=0.0,
-        help="Coverage simplification tolerance in metres (default: 0).",
+        help=(
+            "Coverage simplification tolerance in metres, the same step as "
+            "merge-polygons --simplify-tolerance; leave at 0 if already "
+            "simplified (default: 0)."
+        ),
     )
     parser.add_argument(
         "--smoothing-iterations",
@@ -144,7 +160,7 @@ def _parser() -> argparse.ArgumentParser:
         "--processing-crs",
         default="EPSG:2193",
         help=(
-            "Metric CRS used for simplification and smoothing "
+            "Metric CRS used when a layer's CRS is not in metres "
             "(default: EPSG:2193). Output retains each layer's source CRS."
         ),
     )

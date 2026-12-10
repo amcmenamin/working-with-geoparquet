@@ -180,15 +180,20 @@ union. For each class:
 This avoids one large union per class. Invalid geometries are repaired with
 **make\_valid()** first.
 
-**Coverage simplification** (**simplify\_polygons\_metric()**). Uses
+**Coverage simplification** (**simplify\_polygons\_metric()** in **crs.py**). The
+single implementation behind both **merge-polygons --simplify-tolerance** and
+**smooth-polygons --tolerance**; do not add another. Uses
 **GeoSeries.simplify\_coverage()**, which moves each shared edge once, so
-neighbours stay gap and overlap free. It runs in the source CRS when that is
-metric, otherwise in the processing CRS and back. Geometries that collapse are
-dropped and logged.
+polygons in the same layer stay gap and overlap free. Layers are simplified
+separately, so this does not hold between layers. It runs in the source CRS
+when that is metric, otherwise in the processing CRS and back. Invalid results
+are repaired, and geometries that collapse are dropped and logged.
 
 **Chaikin smoothing** (**smooth\_geometry()**). Uses **shapelysmooth**. Each pass
 replaces every corner with two points, at 25% and 75% along each edge, which
-roughly doubles the vertex count.
+roughly doubles the vertex count. **smooth\_polygons()** simplifies first, then
+smooths in the same CRS rule: the source CRS when metric, otherwise the
+processing CRS.
 
 ## Python API examples
 

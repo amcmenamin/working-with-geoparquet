@@ -94,6 +94,8 @@ def process_geopackage(
     destination = Path(output_path)
     if not source.is_file():
         raise FileNotFoundError(f"Input GeoPackage does not exist: {source}")
+    if destination.suffix.lower() != ".gpkg":
+        raise ValueError(f"Output must be a .gpkg file: {destination}")
     if output_layer is not None and input_layer is None:
         raise ValueError("--output-layer requires --input-layer")
 

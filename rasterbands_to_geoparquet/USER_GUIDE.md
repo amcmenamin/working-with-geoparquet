@@ -184,8 +184,41 @@ uv run merge-polygons `
   --simplify-tolerance 10
 ```
 
-This writes **merged\_primary\_forest.gpkg** in the input folder. Use
-**--output-path** to write it elsewhere. Map sheets in different UTM zones are
+This writes **merge\\merged\_primary\_forest.gpkg** inside the input folder,
+creating the **merge** folder if needed. To write somewhere else, give
+**--output-path** either a folder, which receives
+**merged\_\<input-layer\>.gpkg**, or a full **.gpkg** file path:
+
+```powershell
+uv run merge-polygons `
+  --input-path C:\Data\forests\forest-typology-2017 `
+  --output-path C:\Data\forests\forest-typology-2017\merge `
+  --input-layer crops_agroforestry `
+  --class-field value `
+  --simplify-tolerance 10
+```
+
+Run it once per layer you need. To collect all the layers in one database,
+give every run the same **.gpkg** file. The first run creates it and later runs
+add their layer:
+
+```powershell
+foreach ($layer in "primary_forest", "natural_regen_forest", "plantation_forest") {
+  uv run merge-polygons `
+    --input-path C:\Data\forests\forest-typology-2017 `
+    --output-path C:\Data\forests\forest-typology-2017\merge\data.gpkg `
+    --input-layer $layer `
+    --class-field value `
+    --simplify-tolerance 10
+}
+```
+
+A layer that already exists in the database is not replaced unless you add
+**--overwrite**; other layers are always kept. Only GeoPackages directly in the
+input folder are read, and the output is never read, so earlier results are
+never merged again.
+
+Map sheets in different UTM zones are
 combined by transforming them to **EPSG:2193** for the merge
 (**--processing-crs**). The result is written in **EPSG:4167**
 (**--target-crs**), so step 4 is not needed for this option.
@@ -193,8 +226,11 @@ combined by transforming them to **EPSG:2193** for the merge
 ### Reducing vertices
 
 Polygons traced from pixels have a vertex at every staircase corner.
-**--simplify-tolerance** (in metres) removes them. Neighbouring classes are
-simplified together, so no gaps or overlaps appear between them.
+**--simplify-tolerance** (in metres) removes them. Classes in the same layer,
+such as values **1** and **7** in **primary\_forest**, are simplified together,
+so no gaps or overlaps appear between them. Each layer is simplified on its
+own, so boundaries between layers, such as **primary\_forest** and
+**plantation\_forest**, can move slightly apart or overlap.
 
 - Start with the pixel size. ForTy pixels are 10 m, so try **10**.
 - Values below the pixel size have no effect.
@@ -208,8 +244,13 @@ The merged output keeps only the class field and geometry.
 ## Step 3: Smooth boundaries (optional)
 
 **smooth-polygons** rounds off stepped boundaries with Chaikin corner-cutting.
-Each layer is transformed to **EPSG:2193** for processing, so **--tolerance** is
-in metres, and then transformed back to its original coordinate system.
+Layers already in metres, such as the UTM output of step 2, are processed as
+they are. Other layers are transformed to **EPSG:2193** (**--processing-crs**)
+for processing and back again.
+
+Simplify in step 2 rather than here: a simplified layer smooths faster and
+gives a smaller file. **--tolerance** runs the same simplification, for layers
+that were not simplified when merged.
 
 ```powershell
 uv run smooth-polygons `
@@ -224,7 +265,7 @@ uv run smooth-polygons `
 | **--smoothing-iterations 1** (default) | Slightly rounded corners |
 | **--smoothing-iterations 2** | Noticeably rounder boundaries |
 | **--smoothing-iterations 3** or more | Very smooth; loses more detail |
-| **--tolerance** | Simplifies before smoothing. Leave at **0** if you already used **--simplify-tolerance** in step 2 |
+| **--tolerance** | Simplifies before smoothing, exactly as **--simplify-tolerance** does in step 2. Leave at **0** if you used that, because simplifying twice compounds the effect |
 
 Things to know before smoothing:
 

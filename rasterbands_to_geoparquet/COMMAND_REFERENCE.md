@@ -190,23 +190,26 @@ and geometry.
 | --- | --- | --- |
 | **--input-path** | required | A GeoPackage file, or a folder of GeoPackages |
 | **--class-field** | required | Field to merge by |
-| **--output-path** | file input: required. Folder input: **merged\_\<input-layer\>.gpkg** in the folder | Output GeoPackage |
+| **--output-path** | file input: required. Folder input: **\<input-path\>\\merge\\merged\_\<input-layer\>.gpkg** | Output GeoPackage. For file input it must end in **.gpkg**. For folder input, a path not ending in **.gpkg** is an output folder that receives **merged\_\<input-layer\>.gpkg** |
 | **--input-layer** | all layers | Process one layer. Required for folder input |
 | **--skip-layers** | **other\_land** | Layers to leave out when processing all layers. Give **--skip-layers** with no names to process every layer. Ignored with **--input-layer** |
 | **--output-layer** | **\<input-layer\>\_merged** (file input), **\<input-layer\>** (folder input) | Output layer name, with **--input-layer** only |
 | **--simplify-tolerance** | **0** (off) | Coverage simplification in metres |
 | **--processing-crs** | **EPSG:2193** | Metric CRS for merging and simplifying |
 | **--target-crs** | folder input: **EPSG:4167**. File input: source CRS | Output CRS, applied after merging and simplifying |
-| **--overwrite** | off | Replace matching output layers (file input) or the output file (folder input) |
+| **--overwrite** | off | Replace output layers that already exist. Other layers in the output GeoPackage are always kept |
 
 **File input** processes each layer and writes it to the output, keeping other
 layers already in the output GeoPackage. Output stays in the source CRS unless
 **--target-crs** is given. If the source CRS is not metric, simplification is
 done in **--processing-crs** and the result is transformed back.
 
-**Folder input** reads **--input-layer** from every **\*.gpkg** in the folder,
-skipping files without it. Everything is transformed to **--processing-crs**,
-merged and simplified, then transformed to **--target-crs**.
+**Folder input** reads **--input-layer** from every **\*.gpkg** directly in the
+folder, skipping files without it and never reading the output. Everything is
+transformed to **--processing-crs**, merged and simplified, then transformed to
+**--target-crs**. The result is added as a layer to the output GeoPackage,
+which is created if needed. Point several runs at the same **.gpkg** to collect
+one layer per run in a single database.
 
 Simplification moves each shared boundary once, so neighbouring classes stay
 free of gaps and overlaps. Start with the raster pixel size.
@@ -221,13 +224,19 @@ attributes are kept.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | **--input-path** | required | Input GeoPackage |
-| **--output-path** | required | Output GeoPackage |
+| **--output-path** | required | Output GeoPackage; must end in **.gpkg**. Created if needed, otherwise the layers are added to it |
 | **--input-layer** | all layers | Process one layer |
 | **--output-layer** | **\<input-layer\>\_smoothed** | Output layer name, with **--input-layer** only |
-| **--tolerance** | **0** | Coverage simplification before smoothing, in metres |
+| **--tolerance** | **0** | Coverage simplification before smoothing, in metres. The same step as **merge-polygons --simplify-tolerance** |
 | **--smoothing-iterations** | **1** | Chaikin passes. **0** simplifies only |
-| **--processing-crs** | **EPSG:2193** | Metric CRS used while processing. Output returns to each layer's source CRS |
+| **--processing-crs** | **EPSG:2193** | Metric CRS used when a layer's CRS is not in metres. Output returns to each layer's source CRS |
 | **--overwrite** | off | Replace matching output layers |
+
+Simplify in one place only. If you used **merge-polygons --simplify-tolerance**,
+leave **--tolerance** at **0**: simplifying twice compounds the effect. Both use
+the same code, so results match whichever command does it. Layers already in a
+metric CRS, such as UTM, are processed without reprojection. Polygons that
+collapse during simplification are dropped and logged.
 
 Each iteration roughly doubles the vertex count. Classes are smoothed
 independently, so small gaps or overlaps can appear between them.
