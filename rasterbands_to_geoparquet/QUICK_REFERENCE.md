@@ -3,8 +3,7 @@
 ## Status
 - ✅ **merge\_polygons.py** - **Active, fully supported**
 - ✅ **smooth\_polygons.py** - **Active, fully supported**  
-- ⚠️ **merge\_and\_smooth\_polygons.py** - **Deprecated, use separate modules**
-- 📦 Backup: **deprecated/merge\_and\_smooth\_polygons.py.bak**
+
 
 ## Import Statements
 
@@ -15,8 +14,6 @@ from src.merge_polygons import merge_polygons, GeoPackagePolygonMerger
 # Smoothing only
 from src.smooth_polygons import smooth_polygons, GeoPackagePolygonSmoother
 
-# NOT RECOMMENDED - Deprecated
-# from src.merge_and_smooth_polygons import merge_and_smooth_polygons
 ```
 
 ## Function APIs

@@ -14,7 +14,8 @@ import geopandas as gpd
 import yaml
 
 
-DEFAULT_CLASSES_PATH = Path(__file__).with_name("forest_band_class.yml")
+CONFIG_FOLDER = Path(__file__).with_name("config")
+DEFAULT_CLASSES_PATH = CONFIG_FOLDER / "forest_band_class.yml"
 CLASS_NAME_FIELD = "class_name"
 
 

@@ -119,7 +119,7 @@ bands **1 2 4 5 6 7** and minimum confidence **130**; use **--bands** and
 them.
 
 GeoPackage layers and their selected class values are configured in
-**forest\_typology\_layers.yml**. The defaults export **primary\_forest** (**1, 7**),
+**config/forest\_typology\_layers.yml**. The defaults export **primary\_forest** (**1, 7**),
 **natural\_regen\_forest** (**2**), **plantation\_forest** (**4**), and
 **crops\_agroforestry** (**5**). Use **--layers-path** to supply another layer config.
 
@@ -144,7 +144,7 @@ uv run python src\run_classify_and_export.py --help
 ## Add forest class names to GeoPackage layers
 
 **add\_forest\_class\_name.py** reads class names from
-**forest\_band\_class.yml** and adds a **class\_name** column to every matching
+**config/forest\_band\_class.yml** and adds a **class\_name** column to every matching
 GeoPackage layer. Layers without configured metadata are preserved unchanged.
 The source GeoPackage is replaced only after all layers are written
 successfully.

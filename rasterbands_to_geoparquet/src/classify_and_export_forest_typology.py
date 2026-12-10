@@ -28,11 +28,12 @@ from src.raster_polygonize import RasterPolygonizer
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_HREFS_PATH = Path(__file__).with_name("nz_forest_typology_hrefs.yml")
+CONFIG_FOLDER = Path(__file__).with_name("config")
+DEFAULT_HREFS_PATH = CONFIG_FOLDER / "nz_forest_typology_hrefs.yml"
 DEFAULT_CATALOG_PATH = Path("items.parquet")
 DEFAULT_CATALOG_YEAR_FIELD = "forty:year"
 DEFAULT_CATALOG_HREF_FIELD = "assets"
-DEFAULT_LAYERS_PATH = Path(__file__).with_name("forest_typology_layers.yml")
+DEFAULT_LAYERS_PATH = CONFIG_FOLDER / "forest_typology_layers.yml"
 DEFAULT_BANDS = (1, 2, 4, 5, 6, 7)
 DEFAULT_MINIMUM_CONFIDENCE = 130.0
 DEFAULT_ALLOWED_HOSTS = ("data.source.coop",)

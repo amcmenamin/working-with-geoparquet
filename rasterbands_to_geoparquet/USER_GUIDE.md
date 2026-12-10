@@ -38,8 +38,13 @@ The classification command expects a local catalog GeoParquet file containing:
 - **forty:year**: the year associated with each item.
 - **assets**: an object containing a **data.href** TIFF URL.
 
+Sample command for get the stac file for New Zealand Mainland area only:
+
+**uv run python -m src.run_extract_geoparquet --layer-names items --bbox-name NZ_MAINLAND --url-data-path forest-typology-catalogs-source_coop --create-catalog  --export-folder C:\Data\forests\catalog\nz_mainland**
+
+
 The default class layer configuration is in
-**src\\forest\_typology\_layers.yml**. It exports the following values:
+**src\\config\\forest\_typology\_layers.yml**. It exports the following values:
 
 | Layer | Classification values |
 | --- | --- |
@@ -98,7 +103,7 @@ If a catalog is not available, the legacy references file can be used instead:
 ```powershell
 uv run python src\run_classify_and_export.py `
   --year 2024 `
-  --hrefs-path src\nz_forest_typology_hrefs.yml `
+  --hrefs-path src\config\nz_forest_typology_hrefs.yml `
   --output-folder C:\Data\forests\forest-typology-2024
 ```
 
