@@ -14,6 +14,10 @@ from tempfile import NamedTemporaryFile
 import geopandas as gpd
 from pyproj import CRS
 
+from src.common.logging_utils import close_logging as _close_logging
+from src.common.logging_utils import configure_logging as _configure_logging
+from src.vector.geopackage_processing import write_layer
+
 
 logger = logging.getLogger(__name__)
 
@@ -94,12 +98,7 @@ class GeoPackageReprojector:
                     )
                 source_crs = CRS.from_user_input(frame.crs)
                 transformed = frame.to_crs(target)
-                transformed.to_file(
-                    temporary_path,
-                    layer=layer_name,
-                    driver="GPKG",
-                    mode="w",
-                )
+                write_layer(transformed, temporary_path, layer_name, mode="w")
                 results.append(
                     LayerReprojectionResult(
                         layer_name=layer_name,
@@ -122,30 +121,15 @@ class GeoPackageReprojector:
 def configure_logging(output_path: str | Path) -> Path:
     """Configure a file log alongside the output GeoPackage."""
     destination = Path(output_path)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    log_path = destination.with_name(
-        f"{destination.stem}_reproject_geopackage.log"
+    return _configure_logging(
+        logger,
+        destination.with_name(f"{destination.stem}_reproject_geopackage.log"),
     )
-
-    close_logging()
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    handler = logging.FileHandler(log_path, encoding="utf-8")
-    handler.setFormatter(
-        logging.Formatter(
-            "%(asctime)s %(levelname)s %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-        )
-    )
-    logger.addHandler(handler)
-    return log_path
 
 
 def close_logging() -> None:
     """Close and remove handlers configured by this module."""
-    for handler in tuple(logger.handlers):
-        handler.close()
-        logger.removeHandler(handler)
+    _close_logging(logger)
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -17,12 +17,19 @@ dependencies = [
 ]
 
 [project.scripts]
-rasterbands-to-geoparquet = "src.raster_to_parquet_cli:main"
-raster-to-bands = "src.raster_to_bands_cli:main"
-raster-polygonize = "src.raster_polygonize_cli:main"
-merge-polygons = "src.merge_polygons:main"
-smooth-polygons = "src.smooth_polygons:main"
-reproject-geopackage = "src.reproject_geopackage:main"
+# raster
+rasterbands-to-geoparquet = "src.raster.raster_to_parquet_cli:main"
+raster-to-bands = "src.raster.raster_to_bands_cli:main"
+raster-polygonize = "src.raster.raster_polygonize_cli:main"
+create-single-tiff-vrt = "src.raster.create_single_tiff_vrt:main"
+classify-vrt-bands = "src.raster.classify_vrt_bands:main"
+# vector
+merge-polygons = "src.vector.merge_polygons:main"
+smooth-polygons = "src.vector.smooth_polygons:main"
+reproject-geopackage = "src.vector.reproject_geopackage:main"
+# forest typology
+classify-and-export = "src.forest_typology.run_classify_and_export:main"
+add-forest-class-name = "src.forest_typology.add_forest_class_name:main"
 
 [build-system]
 requires = ["hatchling"]

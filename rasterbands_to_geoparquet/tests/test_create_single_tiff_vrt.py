@@ -5,7 +5,7 @@ import pytest
 import rasterio
 from rasterio.transform import from_origin
 
-from src.create_single_tiff_vrt import create_vrt
+from src.raster.create_single_tiff_vrt import create_vrt
 
 
 def test_create_vrt_preserves_each_source_band(tmp_path: Path) -> None:
@@ -66,7 +66,7 @@ def test_create_vrt_from_https_source_requires_local_output(
         Path(destination_path).write_text("<VRTDataset />", encoding="utf-8")
 
     monkeypatch.setattr(
-        "src.create_single_tiff_vrt.copy_raster",
+        "src.raster.create_single_tiff_vrt.copy_raster",
         fake_copy_raster,
     )
 
@@ -78,3 +78,13 @@ def test_create_vrt_from_https_source_requires_local_output(
 
     with pytest.raises(ValueError, match="output path is required"):
         create_vrt(source)
+
+
+def test_main_returns_error_for_missing_source(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.raster.create_single_tiff_vrt import main
+
+    assert main([str(tmp_path / "missing.tif")]) == 1
+    assert "TIFF file not found" in capsys.readouterr().err

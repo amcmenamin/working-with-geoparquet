@@ -18,8 +18,8 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from src.raster_polygonize import RasterPolygonizer
-from src.raster_to_parquet import DEFAULT_DATA_PATH, build_raster_path
+from src.raster.raster_polygonize import RasterPolygonizer
+from src.common.raster_source import DEFAULT_DATA_PATH, build_raster_path
 
 
 def _parser() -> argparse.ArgumentParser:

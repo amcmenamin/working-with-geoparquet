@@ -10,9 +10,9 @@ they are opened.
 
 Examples::
 
-    uv run python src\\create_single_tiff_vrt.py C:\\data\\source.tiff
+    uv run create-single-tiff-vrt C:\\data\\source.tiff
 
-    uv run python src\\create_single_tiff_vrt.py ^
+    uv run create-single-tiff-vrt ^
       https://example.com/source.tif --output C:\\data\\source.vrt
 """
 
@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -80,8 +82,11 @@ def create_vrt(
     return output
 
 
-def parse_arguments() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("tiff", help="Source local or HTTP(S) .tif/.tiff file")
     parser.add_argument(
         "--output",
@@ -93,18 +98,23 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Replace an existing VRT file.",
     )
-    return parser.parse_args()
+    return parser
 
 
-def main() -> None:
-    arguments = parse_arguments()
-    output = create_vrt(
-        arguments.tiff,
-        arguments.output,
-        overwrite=arguments.overwrite,
-    )
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = _parser().parse_args(argv)
+    try:
+        output = create_vrt(
+            arguments.tiff,
+            arguments.output,
+            overwrite=arguments.overwrite,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     print(f"VRT saved to {output}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

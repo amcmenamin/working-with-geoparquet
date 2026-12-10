@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import rasterio
 
-from src.classify_vrt_bands import classify_vrt_bands
-from src.create_single_tiff_vrt import create_vrt
+from src.raster.classify_vrt_bands import classify_vrt_bands
+from src.raster.create_single_tiff_vrt import create_vrt
 
 
 def _write_seven_band_vrt(tmp_path: Path) -> Path:
@@ -65,3 +65,13 @@ def test_classify_vrt_bands_rejects_unavailable_band(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="exceed the VRT's 7 bands"):
         classify_vrt_bands(source, [1, 8])
+
+
+def test_main_returns_error_for_missing_vrt(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from src.raster.classify_vrt_bands import main
+
+    assert main([str(tmp_path / "missing.vrt"), "--bands", "1", "2"]) == 1
+    assert "VRT file not found" in capsys.readouterr().err

@@ -15,11 +15,8 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from src.raster_to_parquet import (
-    DEFAULT_DATA_PATH,
-    RasterToParquet,
-    build_raster_path,
-)
+from src.common.raster_source import DEFAULT_DATA_PATH, build_raster_path
+from src.raster.raster_to_parquet import RasterToParquet
 
 
 def _parser() -> argparse.ArgumentParser:

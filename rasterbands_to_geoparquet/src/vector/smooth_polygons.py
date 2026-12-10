@@ -16,81 +16,14 @@ from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 from shapelysmooth import chaikin_smooth
 
-from src.geopackage_processing import (
+from src.vector.geopackage_processing import (
     GeoPackageProcessResult,
     close_logging,
     configure_logging,
     logger,
     process_geopackage,
 )
-
-
-def is_metric(crs: CRS) -> bool:
-    """Return whether ``crs`` is a projected CRS with metre axes."""
-    return crs.is_projected and all(
-        axis.unit_name in ("metre", "meter") for axis in crs.axis_info
-    )
-
-
-def metric_crs(crs: str | int | CRS, *, label: str = "processing") -> CRS:
-    """Return ``crs`` as a CRS, requiring a projected CRS in metres."""
-    try:
-        parsed = CRS.from_user_input(crs)
-    except Exception as error:
-        raise ValueError(f"Invalid {label} spatial reference: {crs}") from error
-    if not is_metric(parsed):
-        raise ValueError(
-            f"The {label} spatial reference must be projected in metres: "
-            f"{parsed.to_string()}"
-        )
-    return parsed
-
-
-def simplify_polygons_metric(
-    polygons: gpd.GeoDataFrame,
-    tolerance: float,
-    *,
-    processing_crs: str | int = "EPSG:2193",
-) -> gpd.GeoDataFrame:
-    """Coverage-simplify polygons with ``tolerance`` in metres.
-
-    Data already in a metric projected CRS is simplified in place; otherwise it
-    is simplified in ``processing_crs`` and returned in its original CRS.
-    Coverage simplification moves each shared boundary once, so neighbouring
-    polygons stay free of gaps and overlaps.
-    """
-    if tolerance < 0:
-        raise ValueError("simplify tolerance must be non-negative")
-    if tolerance == 0 or polygons.empty:
-        return polygons
-    if polygons.crs is None:
-        raise ValueError("Input polygons have no source spatial reference")
-
-    source = CRS.from_user_input(polygons.crs)
-    working_crs = source if is_metric(source) else metric_crs(processing_crs)
-    working = polygons if working_crs == source else polygons.to_crs(working_crs)
-    logger.info(
-        "Simplifying %s polygons with tolerance %s m in %s",
-        len(working),
-        tolerance,
-        working_crs.to_string(),
-    )
-    simplified = working.geometry.simplify_coverage(tolerance)
-    invalid = ~simplified.is_valid
-    if invalid.any():
-        logger.info("Repairing %s invalid geometries after simplify", invalid.sum())
-        simplified[invalid] = simplified[invalid].make_valid()
-    output = working.set_geometry(simplified)
-    keep = ~output.geometry.is_empty & output.geom_type.isin(
-        ("Polygon", "MultiPolygon")
-    )
-    if not keep.all():
-        logger.warning(
-            "Dropped %s features that collapsed during simplification",
-            (~keep).sum(),
-        )
-    output = output[keep].reset_index(drop=True)
-    return output if working_crs == source else output.to_crs(source)
+from src.vector.crs import metric_crs
 
 
 def smooth_geometry(geometry: BaseGeometry, iterations: int) -> BaseGeometry:
@@ -121,17 +54,18 @@ def smooth_polygons(
     iterations: int | None = 1,
     processing_crs: str | int = "EPSG:2193",
 ) -> gpd.GeoDataFrame:
-    """Process polygons in a metric CRS and restore their original CRS."""
+    """Process polygons in a metric CRS and restore their original CRS.
+
+    ``tolerance`` is in metres. ``iterations`` of ``0`` or ``None`` simplifies
+    without Chaikin smoothing.
+    """
     if tolerance < 0:
         raise ValueError("tolerance must be non-negative")
+    if iterations is not None and iterations < 0:
+        raise ValueError("smoothing iterations must be 0 or more")
     if polygons.crs is None:
         raise ValueError("Input polygons have no source spatial reference")
-    try:
-        target = CRS.from_user_input(processing_crs)
-    except Exception as error:
-        raise ValueError(
-            f"Invalid processing spatial reference: {processing_crs}"
-        ) from error
+    target = metric_crs(processing_crs)
 
     source = CRS.from_user_input(polygons.crs)
     logger.info(
@@ -141,7 +75,7 @@ def smooth_polygons(
     )
     output = polygons.to_crs(target)
     output.geometry = output.geometry.simplify_coverage(tolerance)
-    if iterations is not None:
+    if iterations:
         output.geometry = output.geometry.apply(
             smooth_geometry,
             iterations=iterations,
@@ -156,7 +90,7 @@ class GeoPackagePolygonSmoother:
     input_path: Path
     output_path: Path
     tolerance: float = 0.0
-    iterations: int = 1
+    iterations: int | None = 1
     processing_crs: str | int = "EPSG:2193"
     overwrite: bool = False
     input_layer: str | None = None
@@ -198,14 +132,19 @@ def _parser() -> argparse.ArgumentParser:
         "--tolerance",
         type=float,
         default=0.0,
-        help="Coverage simplification in processing CRS units (default: 0).",
+        help="Coverage simplification tolerance in metres (default: 0).",
     )
-    parser.add_argument("--smoothing-iterations", type=int, default=1)
+    parser.add_argument(
+        "--smoothing-iterations",
+        type=int,
+        default=1,
+        help="Chaikin smoothing passes; 0 simplifies only (default: 1).",
+    )
     parser.add_argument(
         "--processing-crs",
         default="EPSG:2193",
         help=(
-            "Temporary CRS used for simplification and smoothing "
+            "Metric CRS used for simplification and smoothing "
             "(default: EPSG:2193). Output retains each layer's source CRS."
         ),
     )

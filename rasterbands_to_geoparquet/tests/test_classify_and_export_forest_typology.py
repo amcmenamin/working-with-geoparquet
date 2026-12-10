@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 import pandas as pd
 
-from src.classify_and_export_forest_typology import (
+from src.forest_typology.classify_and_export_forest_typology import (
     LayerExportConfig,
     classify_references_for_year,
     create_vrts_for_year,
@@ -13,7 +13,7 @@ from src.classify_and_export_forest_typology import (
     load_layer_configs,
     validate_references,
 )
-from src.run_classify_and_export import main
+from src.forest_typology.run_classify_and_export import main
 
 
 def test_validate_references_accepts_default_host() -> None:
@@ -187,7 +187,7 @@ def test_main_reports_each_selected_reference(
         return path
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fake_create_vrt,
     )
 
@@ -206,7 +206,7 @@ def test_main_reports_each_selected_reference(
         Path(output_path).write_text("classified", encoding="utf-8")
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.classify_vrt_bands",
+        "src.forest_typology.classify_and_export_forest_typology.classify_vrt_bands",
         fake_classify_vrt_bands,
     )
 
@@ -225,7 +225,7 @@ def test_main_reports_each_selected_reference(
         return True
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.export_classified_raster",
+        "src.forest_typology.classify_and_export_forest_typology.export_classified_raster",
         fake_export_classified_raster,
     )
 
@@ -307,7 +307,7 @@ def test_create_vrts_for_year_uses_tiff_stems(
         return path
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fake_create_vrt,
     )
 
@@ -350,7 +350,7 @@ def test_create_vrts_for_year_reuses_existing_vrt(
         raise AssertionError("Existing VRT should not be rebuilt")
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fail_create_vrt,
     )
 
@@ -412,15 +412,15 @@ def test_classify_references_processes_each_file_in_sequence(
         return True
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fake_create_vrt,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.classify_vrt_bands",
+        "src.forest_typology.classify_and_export_forest_typology.classify_vrt_bands",
         fake_classify_vrt_bands,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.export_classified_raster",
+        "src.forest_typology.classify_and_export_forest_typology.export_classified_raster",
         fake_export_classified_raster,
     )
 
@@ -502,19 +502,19 @@ def test_classify_references_skips_preexisting_layer(
         return True
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fake_create_vrt,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.classify_vrt_bands",
+        "src.forest_typology.classify_and_export_forest_typology.classify_vrt_bands",
         fake_classify_vrt_bands,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.export_classified_raster",
+        "src.forest_typology.classify_and_export_forest_typology.export_classified_raster",
         fake_export_classified_raster,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.geopackage_layer_exists",
+        "src.forest_typology.classify_and_export_forest_typology.geopackage_layer_exists",
         lambda path, name: name == "primary_forest",
     )
 
@@ -550,15 +550,15 @@ def test_classify_references_reuses_existing_class_tiff(
         raise AssertionError("Existing intermediate should be reused")
 
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.create_vrt",
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
         fail,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.classify_vrt_bands",
+        "src.forest_typology.classify_and_export_forest_typology.classify_vrt_bands",
         fail,
     )
     monkeypatch.setattr(
-        "src.classify_and_export_forest_typology.geopackage_layer_exists",
+        "src.forest_typology.classify_and_export_forest_typology.geopackage_layer_exists",
         lambda path, name: True,
     )
 
@@ -575,3 +575,85 @@ def test_classify_references_reuses_existing_class_tiff(
     assert class_tiff_path.read_text(encoding="utf-8") == (
         "existing classification"
     )
+
+
+def test_classify_references_overwrite_replaces_existing_layer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class_tiff_path = tmp_path / "raster_60H_20_1_1-class.tif"
+    (tmp_path / "raster_60H_20_1_1.vrt").write_text("vrt", encoding="utf-8")
+    class_tiff_path.write_text("stale classification", encoding="utf-8")
+    classify_calls: list[bool] = []
+    exports: list[tuple[str, bool, bool]] = []
+
+    def fake_classify_vrt_bands(
+        source_path: str | Path,
+        bands: tuple[int, ...],
+        *,
+        minimum_confidence: float,
+        output_path: str | Path,
+        overwrite: bool,
+    ) -> None:
+        classify_calls.append(overwrite)
+        Path(output_path).write_text("new classification", encoding="utf-8")
+
+    def fake_export_classified_raster(
+        class_tiff_path: str | Path,
+        gpkg_path: str | Path,
+        *,
+        output_layer_name: str,
+        values: tuple[float, ...],
+        append: bool,
+        overwrite: bool,
+    ) -> bool:
+        exports.append((output_layer_name, append, overwrite))
+        return True
+
+    monkeypatch.setattr(
+        "src.forest_typology.classify_and_export_forest_typology.create_vrt",
+        lambda source, output, *, overwrite: Path(output),
+    )
+    monkeypatch.setattr(
+        "src.forest_typology.classify_and_export_forest_typology.classify_vrt_bands",
+        fake_classify_vrt_bands,
+    )
+    monkeypatch.setattr(
+        "src.forest_typology.classify_and_export_forest_typology.export_classified_raster",
+        fake_export_classified_raster,
+    )
+    monkeypatch.setattr(
+        "src.forest_typology.classify_and_export_forest_typology.geopackage_layer_exists",
+        lambda path, name: name == "primary_forest",
+    )
+
+    classify_references_for_year(
+        [
+            "https://example.com/raster_60H_20_1_1.tif",
+            "https://example.com/raster_60H_20_1_2.tif",
+        ],
+        2025,
+        tmp_path,
+        layer_configs=(
+            LayerExportConfig("primary_forest", (1.0, 7.0)),
+            LayerExportConfig("plantation_forest", (4.0,)),
+        ),
+        delete_class_tiffs=False,
+        overwrite=True,
+    )
+
+    assert classify_calls == [True, True]
+    assert class_tiff_path.read_text(encoding="utf-8") == "new classification"
+    assert exports == [
+        ("primary_forest", False, True),
+        ("plantation_forest", False, False),
+        ("primary_forest", True, False),
+        ("plantation_forest", True, False),
+    ]
+
+
+def test_main_requires_catalog_or_hrefs_path(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(["--year", "2025", "--output-folder", str(tmp_path)])
+
+    assert error.value.code == 2

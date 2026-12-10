@@ -15,7 +15,7 @@ GeoTIFF. Its default name is ``<source>-class.tif`` beside the VRT.
 
 Example::
 
-    uv run python src\\classify_vrt_bands.py C:\\data\\source.vrt ^
+    uv run classify-vrt-bands C:\\data\\source.vrt ^
       --bands 1 2 4 5 6 7 --minimum-confidence 100
 """
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -160,7 +161,10 @@ def classify_vrt_bands(
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("vrt", type=Path, help="Source VRT file")
     parser.add_argument(
         "--bands",
@@ -187,17 +191,22 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
-    arguments = _parser().parse_args()
-    result = classify_vrt_bands(
-        arguments.vrt,
-        arguments.bands,
-        minimum_confidence=arguments.minimum_confidence,
-        output_path=arguments.output,
-        overwrite=arguments.overwrite,
-    )
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = _parser().parse_args(argv)
+    try:
+        result = classify_vrt_bands(
+            arguments.vrt,
+            arguments.bands,
+            minimum_confidence=arguments.minimum_confidence,
+            output_path=arguments.output,
+            overwrite=arguments.overwrite,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     print(f"Class TIFF saved to {result.output_path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

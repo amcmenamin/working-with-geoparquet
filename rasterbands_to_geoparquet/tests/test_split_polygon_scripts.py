@@ -4,12 +4,12 @@ import pytest
 import geopandas as gpd
 from shapely.geometry import Polygon, box
 
-from src.merge_polygons import (
+from src.vector.merge_polygons import (
     GeoPackagePolygonMerger,
     merge_folder_geopackages,
     merge_polygons,
 )
-from src.smooth_polygons import GeoPackagePolygonSmoother, smooth_polygons
+from src.vector.smooth_polygons import GeoPackagePolygonSmoother, smooth_polygons
 
 
 def test_merge_polygons_dissolves_classes_without_smoothing() -> None:
@@ -210,7 +210,7 @@ def _staircase_coverage(epsg: int) -> gpd.GeoDataFrame:
 def test_simplify_polygons_metric_reduces_vertices_without_gaps() -> None:
     import shapely
 
-    from src.smooth_polygons import simplify_polygons_metric
+    from src.vector.crs import simplify_polygons_metric
 
     polygons = _staircase_coverage(32760)
 
@@ -225,7 +225,7 @@ def test_simplify_polygons_metric_reduces_vertices_without_gaps() -> None:
 
 
 def test_simplify_polygons_metric_round_trips_geographic_input() -> None:
-    from src.smooth_polygons import simplify_polygons_metric
+    from src.vector.crs import simplify_polygons_metric
 
     polygons = _staircase_coverage(2193).translate(1_750_000, 5_430_000)
     geographic = gpd.GeoDataFrame(
@@ -253,3 +253,92 @@ def test_merge_folder_rejects_geographic_processing_crs(tmp_path: Path) -> None:
             "class",
             processing_crs="EPSG:4167",
         )
+
+
+def test_smooth_polygons_rejects_geographic_processing_crs() -> None:
+    polygons = gpd.GeoDataFrame(
+        {"class": [1]}, geometry=[box(0, 0, 10, 10)], crs="EPSG:2193"
+    )
+
+    with pytest.raises(ValueError, match="projected in metres"):
+        smooth_polygons(polygons, processing_crs="EPSG:4167")
+
+
+def test_smooth_polygons_zero_iterations_simplifies_without_smoothing() -> None:
+    import shapely
+
+    polygons = gpd.GeoDataFrame(
+        {"class": [1]}, geometry=[box(0, 0, 10, 10)], crs="EPSG:2193"
+    )
+
+    unsmoothed = smooth_polygons(polygons, iterations=0)
+    smoothed = smooth_polygons(polygons, iterations=1)
+
+    assert shapely.get_num_coordinates(unsmoothed.geometry.values).sum() == 5
+    assert shapely.get_num_coordinates(smoothed.geometry.values).sum() > 5
+    with pytest.raises(ValueError, match="0 or more"):
+        smooth_polygons(polygons, iterations=-1)
+
+
+def test_smooth_cli_accepts_zero_iterations(tmp_path: Path) -> None:
+    from src.vector.smooth_polygons import main as smooth_main
+
+    input_path = tmp_path / "input.gpkg"
+    output_path = tmp_path / "output.gpkg"
+    gpd.GeoDataFrame(
+        {"class": [1]}, geometry=[box(0, 0, 10, 10)], crs="EPSG:2193"
+    ).to_file(input_path, layer="forest", driver="GPKG")
+
+    exit_code = smooth_main([
+        "--input-path", str(input_path),
+        "--output-path", str(output_path),
+        "--smoothing-iterations", "0",
+    ])
+
+    assert exit_code == 0
+    assert gpd.list_layers(output_path)["name"].tolist() == ["forest"]
+
+
+def test_merger_applies_target_crs_to_file_input(tmp_path: Path) -> None:
+    input_path = tmp_path / "input.gpkg"
+    polygons = gpd.GeoDataFrame(
+        {"class": [1, 1]},
+        geometry=[
+            box(1_750_000, 5_430_000, 1_750_010, 5_430_010),
+            box(1_750_010, 5_430_000, 1_750_020, 5_430_010),
+        ],
+        crs="EPSG:2193",
+    )
+    polygons.to_file(input_path, layer="forest", driver="GPKG")
+
+    kept = tmp_path / "kept.gpkg"
+    GeoPackagePolygonMerger(
+        input_path=input_path, output_path=kept, class_field="class"
+    ).merge()
+    reprojected = tmp_path / "reprojected.gpkg"
+    GeoPackagePolygonMerger(
+        input_path=input_path,
+        output_path=reprojected,
+        class_field="class",
+        target_crs="EPSG:4167",
+    ).merge()
+
+    assert gpd.read_file(kept, layer="forest").crs.to_epsg() == 2193
+    output = gpd.read_file(reprojected, layer="forest")
+    assert output.crs.to_epsg() == 4167
+    assert len(output) == 1
+
+
+def test_merger_rejects_invalid_target_crs(tmp_path: Path) -> None:
+    input_path = tmp_path / "input.gpkg"
+    gpd.GeoDataFrame(
+        {"class": [1]}, geometry=[box(0, 0, 1, 1)], crs="EPSG:2193"
+    ).to_file(input_path, layer="forest", driver="GPKG")
+
+    with pytest.raises(ValueError, match="Invalid target spatial reference"):
+        GeoPackagePolygonMerger(
+            input_path=input_path,
+            output_path=tmp_path / "out.gpkg",
+            class_field="class",
+            target_crs="not-a-crs",
+        ).merge()

@@ -7,7 +7,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from src import RasterPolygonizer
-from src.raster_polygonize_cli import main
+from src.raster.raster_polygonize_cli import main
 
 
 @pytest.fixture(autouse=True)

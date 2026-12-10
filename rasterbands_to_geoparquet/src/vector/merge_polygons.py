@@ -18,7 +18,7 @@ import pandas as pd
 import shapely
 from pyproj import CRS
 
-from src.geopackage_processing import (
+from src.vector.geopackage_processing import (
     GeoPackageProcessResult,
     LayerProcessResult,
     close_logging,
@@ -27,7 +27,7 @@ from src.geopackage_processing import (
     process_geopackage,
     write_layer,
 )
-from src.smooth_polygons import metric_crs, simplify_polygons_metric
+from src.vector.crs import metric_crs, simplify_polygons_metric
 
 
 def merge_polygons(
@@ -280,22 +280,38 @@ class GeoPackagePolygonMerger:
     output_layer: str | None = None
     simplify_tolerance: float = 0.0
     processing_crs: str | int = "EPSG:2193"
+    target_crs: str | int | None = None
 
     def _process(self, polygons: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         merged = merge_polygons(polygons, self.class_field)
         _log_vertices("Merged", merged)
-        if not self.simplify_tolerance:
-            return merged
-        simplified = simplify_polygons_metric(
-            merged,
-            self.simplify_tolerance,
-            processing_crs=self.processing_crs,
+        output = merged
+        if self.simplify_tolerance:
+            output = simplify_polygons_metric(
+                merged,
+                self.simplify_tolerance,
+                processing_crs=self.processing_crs,
+            )
+            _log_vertices("Simplified", output)
+        if self.target_crs is None:
+            return output
+        source = CRS.from_user_input(output.crs).to_string()
+        output = output.to_crs(self.target_crs)
+        _require_finite(
+            output,
+            f"Reprojecting from {source} to {CRS.from_user_input(self.target_crs).to_string()}",
         )
-        _log_vertices("Simplified", simplified)
-        return simplified
+        return output
 
     def merge(self) -> GeoPackageProcessResult:
         """Merge selected layers atomically."""
+        if self.target_crs is not None:
+            try:
+                CRS.from_user_input(self.target_crs)
+            except Exception as error:
+                raise ValueError(
+                    f"Invalid target spatial reference: {self.target_crs}"
+                ) from error
         return process_geopackage(
             self.input_path,
             self.output_path,
@@ -335,10 +351,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--target-crs",
-        default="EPSG:4167",
         help=(
-            "Folder mode output CRS, applied after merging and "
-            "simplifying (default: EPSG:4167)."
+            "Output CRS, applied after merging and simplifying. Folder "
+            "input defaults to EPSG:4167; file input keeps the source CRS "
+            "unless this is given."
         ),
     )
     parser.add_argument(
@@ -398,7 +414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.input_layer,
                 args.class_field,
                 output_layer=args.output_layer,
-                target_crs=args.target_crs,
+                target_crs=args.target_crs or "EPSG:4167",
                 processing_crs=args.processing_crs,
                 simplify_tolerance=args.simplify_tolerance,
                 overwrite=args.overwrite,
@@ -413,6 +429,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 output_layer=args.output_layer,
                 simplify_tolerance=args.simplify_tolerance,
                 processing_crs=args.processing_crs,
+                target_crs=args.target_crs,
             ).merge()
     except (FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as error:
         logger.error("%s", error)

@@ -4,7 +4,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import Point
 
-from src.add_forest_class_name import GeoPackageClassNameAdder, main
+from src.forest_typology.add_forest_class_name import GeoPackageClassNameAdder, main
 
 
 def _write_layer(

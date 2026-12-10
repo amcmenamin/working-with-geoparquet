@@ -8,25 +8,22 @@ the approximate processing batch size and Parquet row-group size.
 
 from __future__ import annotations
 
-import json
 import os
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import urlparse
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
-import pyarrow as pa
 import pyarrow.parquet as pq
 import rasterio
 from rasterio.io import DatasetReader
 from rasterio.windows import Window
 from shapely import polygons
 
-DEFAULT_DATA_PATH = "https://data.source.coop/epoch/forest-typology-2020/"
+from src.common.raster_source import normalize_raster_source, set_dataset_bbox
 
 
 @dataclass(frozen=True)
@@ -60,30 +57,6 @@ class RasterToParquet:
             export_path,
             row_group_size=self.row_group_size,
         )
-
-
-def build_raster_path(
-    data_path: str | Path,
-    version: str,
-    year: str | int,
-    location: str,
-    tile_name: str,
-) -> str:
-    """Build a local or HTTP(S) raster path from catalogue components."""
-    parts = (version, str(year), location, tile_name)
-    base = str(data_path)
-    if urlparse(base).scheme in {"http", "https"}:
-        return "/".join((base.rstrip("/"), *(part.strip("/") for part in parts)))
-    return str(Path(base).joinpath(*parts))
-
-
-def normalize_raster_source(source: str | Path) -> str:
-    """Normalize known catalogue URLs to their direct data endpoint."""
-    source_string = str(source)
-    parsed = urlparse(source_string)
-    if parsed.hostname == "source.coop":
-        return parsed._replace(netloc="data.source.coop").geturl()
-    return source_string
 
 
 def _windows(dataset: DatasetReader, row_group_size: int) -> Iterator[Window]:
@@ -126,16 +99,6 @@ def _window_geodataframe(dataset: DatasetReader, window: Window) -> gpd.GeoDataF
         geometry=_cell_polygons(dataset, window),
         crs=dataset.crs,
     )
-
-
-def set_dataset_bbox(schema: pa.Schema, bounds: Sequence[float]) -> pa.Schema:
-    """Set the dataset bounding box in a GeoParquet Arrow schema."""
-    metadata = dict(schema.metadata or {})
-    geo = json.loads(metadata[b"geo"])
-    primary_column = geo["primary_column"]
-    geo["columns"][primary_column]["bbox"] = list(bounds)
-    metadata[b"geo"] = json.dumps(geo).encode("utf-8")
-    return schema.with_metadata(metadata)
 
 
 def raster_to_geoparquet(

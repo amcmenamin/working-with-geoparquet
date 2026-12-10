@@ -4,7 +4,7 @@ Loads raster references from a catalog GeoParquet or a references YAML,
 validates them, creates a local VRT for each TIFF, classifies it, and exports
 the selected classes to a year-specific GeoPackage.
 
-The command-line entry point is ``src/run_classify_and_export.py``.
+The command-line entry point is ``src/forest_typology/run_classify_and_export.py`` (``uv run classify-and-export``).
 """
 
 from __future__ import annotations
@@ -21,16 +21,15 @@ import geopandas as gpd
 import pandas as pd
 import pyarrow.parquet as pq
 
-from src.create_single_tiff_vrt import create_vrt
-from src.classify_vrt_bands import classify_vrt_bands
-from src.raster_polygonize import RasterPolygonizer
+from src.raster.create_single_tiff_vrt import create_vrt
+from src.raster.classify_vrt_bands import classify_vrt_bands
+from src.raster.raster_polygonize import RasterPolygonizer
 
 
 logger = logging.getLogger(__name__)
 
 CONFIG_FOLDER = Path(__file__).with_name("config")
 DEFAULT_HREFS_PATH = CONFIG_FOLDER / "nz_forest_typology_hrefs.yml"
-DEFAULT_CATALOG_PATH = Path("items.parquet")
 DEFAULT_CATALOG_YEAR_FIELD = "forty:year"
 DEFAULT_CATALOG_HREF_FIELD = "assets"
 DEFAULT_LAYERS_PATH = CONFIG_FOLDER / "forest_typology_layers.yml"
@@ -305,7 +304,14 @@ def classify_references_for_year(
     delete_class_tiffs: bool = True,
     overwrite: bool = False,
 ) -> ClassificationBatchResult:
-    """Create and classify each referenced raster before moving to the next."""
+    """Create and classify each referenced raster before moving to the next.
+
+    Existing VRTs are always reused because they only point at the source.
+    Existing class TIFFs are reused, and GeoPackage layers that exist when the
+    run starts are skipped, unless ``overwrite`` is true. With ``overwrite``,
+    class TIFFs are rebuilt and each existing layer is replaced by the first
+    tile with matching polygons; later tiles append to it.
+    """
     destination = Path(output_folder)
     destination.mkdir(parents=True, exist_ok=True)
     selected_bands = tuple(bands)
@@ -322,6 +328,7 @@ def classify_references_for_year(
     initialized_layers: set[tuple[Path, str]] = set()
     checked_layers: set[tuple[Path, str]] = set()
     skipped_existing_layers: set[tuple[Path, str]] = set()
+    replaced_layers: set[tuple[Path, str]] = set()
 
     for index, reference in enumerate(references, start=1):
         source_name = Path(urlparse(reference).path).stem
@@ -343,7 +350,7 @@ def classify_references_for_year(
         vrt_paths.append(vrt_path)
 
         class_tiff_path = destination / f"{source_name}-class.tif"
-        if class_tiff_path.is_file():
+        if class_tiff_path.is_file() and not overwrite:
             logger.info(
                 "[%s/%s] Reusing class TIFF: %s",
                 index,
@@ -376,14 +383,24 @@ def classify_references_for_year(
             if layer_key not in checked_layers:
                 checked_layers.add(layer_key)
                 if geopackage_layer_exists(gpkg_path, layer_config.name):
-                    skipped_existing_layers.add(layer_key)
-                    logger.info(
-                        "[%s/%s] Skipping existing layer: %s (layer: %s)",
-                        index,
-                        len(references),
-                        gpkg_path,
-                        layer_config.name,
-                    )
+                    if overwrite:
+                        replaced_layers.add(layer_key)
+                        logger.info(
+                            "[%s/%s] Replacing existing layer: %s (layer: %s)",
+                            index,
+                            len(references),
+                            gpkg_path,
+                            layer_config.name,
+                        )
+                    else:
+                        skipped_existing_layers.add(layer_key)
+                        logger.info(
+                            "[%s/%s] Skipping existing layer: %s (layer: %s)",
+                            index,
+                            len(references),
+                            gpkg_path,
+                            layer_config.name,
+                        )
             if layer_key in skipped_existing_layers:
                 continue
 
@@ -394,7 +411,7 @@ def classify_references_for_year(
                 output_layer_name=layer_config.name,
                 values=layer_config.values,
                 append=append,
-                overwrite=False,
+                overwrite=not append and layer_key in replaced_layers,
             )
             if exported_records:
                 initialized_layers.add(layer_key)
@@ -423,6 +440,14 @@ def classify_references_for_year(
                 len(references),
                 class_tiff_path,
             )
+
+    for gpkg_path, layer_name in sorted(replaced_layers - initialized_layers):
+        logger.warning(
+            "Existing layer was not replaced because no tile had matching "
+            "polygons: %s (layer: %s)",
+            gpkg_path,
+            layer_name,
+        )
 
     return ClassificationBatchResult(
         year=year,

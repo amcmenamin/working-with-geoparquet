@@ -16,9 +16,7 @@ from urllib.parse import urlparse
 
 import rasterio
 
-from src.raster_to_parquet import (
-    normalize_raster_source,
-)
+from src.common.raster_source import normalize_raster_source
 
 
 @dataclass(frozen=True)

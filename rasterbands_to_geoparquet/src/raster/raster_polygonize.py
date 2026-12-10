@@ -28,7 +28,7 @@ import rasterio
 from rasterio.features import shapes
 from shapely.geometry import shape
 
-from src.raster_to_parquet import normalize_raster_source, set_dataset_bbox
+from src.common.raster_source import normalize_raster_source, set_dataset_bbox
 
 
 @dataclass(frozen=True)

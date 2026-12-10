@@ -6,11 +6,11 @@ import geopandas as gpd
 from pytest import CaptureFixture
 from shapely.geometry import box
 
-from src.merge_polygons import (
+from src.vector.merge_polygons import (
     merge_polygons,
     GeoPackagePolygonMerger as MergePolygonMerger,
 )
-from src.smooth_polygons import (
+from src.vector.smooth_polygons import (
     smooth_polygons,
     GeoPackagePolygonSmoother,
 )

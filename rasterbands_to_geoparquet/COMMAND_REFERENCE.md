@@ -1,0 +1,248 @@
+# Command Reference
+
+Every command, its options and defaults. Run any command from the
+**rasterbands\_to\_geoparquet** directory as **uv run \<command\>**; add
+**--help** to print its options.
+
+For a tour of the tools see **README.md**. For the Forest Typology workflow see
+**USER\_GUIDE.md**.
+
+- Raster commands: **rasterbands-to-geoparquet**, **raster-to-bands**,
+  **raster-polygonize**, **create-single-tiff-vrt**, **classify-vrt-bands**
+- Forest Typology commands: **classify-and-export**, **add-forest-class-name**
+- Vector commands: **merge-polygons**, **smooth-polygons**,
+  **reproject-geopackage**
+
+## Raster source options
+
+**rasterbands-to-geoparquet**, **raster-to-bands** and **raster-polygonize**
+share these options for choosing the input raster.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | | A local TIFF or HTTP(S) URL. When given, the options below are ignored |
+| **--data-path** | **https://data.source.coop/epoch/forest-typology-2020/** | Base folder or URL |
+| **--version** | **v2\_beta** | Dataset version |
+| **--year** | **2025** | Year |
+| **--location** | **60G** | Map sheet |
+| **--tile-name** | **raster\_60G\_20\_16\_3.tif** | TIFF file name |
+
+Without **--input-path**, the source is
+**{data-path}/{version}/{year}/{location}/{tile-name}**. URLs on **source.coop**
+are rewritten to **data.source.coop**.
+
+---
+
+## rasterbands-to-geoparquet
+
+Writes every raster cell as one polygon row, with one **band\_N** column per
+band. The raster's CRS is kept.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--export-path** | required | Output **.parquet** file |
+| **--row-group-size** | **100000** | Rows per processing batch and Parquet row group |
+
+All cells are written, including nodata. The export file is replaced if it
+exists.
+
+```powershell
+uv run rasterbands-to-geoparquet --input-path C:\data\source.tif --export-path exports\source.parquet
+```
+
+## raster-to-bands
+
+Writes one single-band GeoTIFF per source band, named
+**\<source\>\_band\_\<N\>.tif**.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--output-folder** | required | Folder for the band TIFFs |
+| **--overwrite** | off | Replace existing band TIFFs |
+
+```powershell
+uv run raster-to-bands --input-path C:\data\source.tif --output-folder exports\bands
+```
+
+## raster-polygonize
+
+Merges connected cells with the same value into polygons, one band at a time.
+Output rows have **band**, **value** and **geometry** columns.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--output-format** | **geoparquet** | **geoparquet** or **gpkg** |
+| **--output-folder** | | GeoParquet: required output folder. GeoPackage: folder for the default file name |
+| **--output-path** | **\<output-folder\>/\<source\>.gpkg** | GeoPackage file (GeoPackage output only) |
+| **--output-layer-name** | **\<source\>** | GeoPackage layer name. Multi-band rasters add **\_band\_\<N\>** |
+| **--values** | all values | Only polygonize cells with exactly these values |
+| **--connectivity** | **4** | **4**: cells sharing an edge are merged. **8**: corners too |
+| **--include-nodata** | off | Also polygonize nodata regions |
+| **--row-group-size** | **100000** | Rows per batch |
+| **--overwrite** | off | Replace existing files or layers |
+| **--append** | off | Add features to existing GeoPackage layers. Cannot be combined with **--overwrite** |
+
+GeoParquet output writes **\<source\>\_band\_\<N\>.parquet** per band. With
+**--values**, each value stays distinct in the **value** column. A band with no
+matching cells creates no file or layer, and is listed when the command ends.
+Other layers already in the GeoPackage are kept.
+
+```powershell
+uv run raster-polygonize `
+  --input-path C:\data\scores-class.tif `
+  --output-format gpkg `
+  --output-path C:\data\classes.gpkg `
+  --output-layer-name forest_classes `
+  --values 1 2 7
+```
+
+## create-single-tiff-vrt
+
+Creates a local VRT that points at a local or HTTP(S) TIFF, keeping every band.
+The VRT does not copy pixel data, so a VRT of a remote TIFF needs network
+access whenever it is opened.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| **tiff** (positional) | required | Source **.tif** or **.tiff** path or URL |
+| **--output** | **\<source\>.vrt** beside a local source | Output VRT. Required for a URL source |
+| **--overwrite** | off | Replace an existing VRT |
+
+```powershell
+uv run create-single-tiff-vrt C:\data\source.tif
+```
+
+## classify-vrt-bands
+
+For every pixel, compares the selected bands and writes the number of the
+highest-scoring band to a single-band **uint8** GeoTIFF.
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| **vrt** (positional) | required | Source VRT |
+| **--bands** | required | One-based band numbers to compare |
+| **--minimum-confidence** | none | Pixels whose best score is below this become **0** |
+| **--output** | **\<source\>-class.tif** beside the VRT | Output TIFF |
+| **--overwrite** | off | Replace an existing output |
+
+Output values:
+
+- **1** to **254**: the winning band number.
+- **0**: uncertain; the winning score is below **--minimum-confidence**.
+- **255**: nodata; at least one selected band is **255**.
+
+Ties go to the band listed first in **--bands**.
+
+```powershell
+uv run classify-vrt-bands C:\data\source.vrt --bands 1 2 4 5 6 7 --minimum-confidence 130
+```
+
+---
+
+## classify-and-export
+
+Classifies every ForTy raster for one year and exports the configured classes
+to one GeoPackage per map sheet. See **USER\_GUIDE.md** step 1.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--year** | required | Year to process |
+| **--output-folder** | required | Folder for VRTs, class TIFFs, GeoPackages and the log |
+| **--catalog-path** | | Catalog GeoParquet listing the rasters. This or **--hrefs-path** is required |
+| **--hrefs-path** | | References YAML listing TIFF URLs by year, in place of a catalog |
+| **--catalog-year-field** | **forty:year** | Catalog year column |
+| **--catalog-href-field** | **assets** | Catalog column holding **data.href** or URL strings |
+| **--allowed-host** | **data.source.coop** | Host raster URLs may use, HTTPS only. Repeat for more |
+| **--bands** | **1 2 4 5 6 7** | Bands to compare |
+| **--minimum-confidence** | **130** | Minimum winning score |
+| **--layers-path** | **src/forest\_typology/config/forest\_typology\_layers.yml** | Layer names and class values to export |
+| **--keep-class-tiffs** | off | Keep the intermediate **\<tile\>-class.tif** files |
+| **--overwrite** | off | Rebuild class TIFFs and replace layers that already exist |
+
+Outputs are **raster\_\<map-sheet\>\_\<year\>.gpkg**, **\<tile\>.vrt** and
+**classify\_and\_export\_forest\_typology\_\<year\>.log**. Existing VRTs and class
+TIFFs are reused, and layers that already exist when the run starts are
+skipped. With **--overwrite**, class TIFFs are rebuilt and each existing layer
+is replaced by the first tile with matching polygons. VRTs are always reused.
+
+## add-forest-class-name
+
+Adds a **class\_name** column to every GeoPackage layer listed in the class YAML,
+changing the GeoPackage in place.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | required | GeoPackage to update |
+| **--classes-path** | **src/forest\_typology/config/forest\_band\_class.yml** | Class names keyed by layer name |
+
+Layers not in the YAML are left unchanged. If any matching layer already has
+**class\_name**, nothing is changed and an error is reported.
+
+---
+
+## merge-polygons
+
+Dissolves polygons that share an edge and have the same class value. Polygons
+touching only at a corner stay separate. The output keeps only the class field
+and geometry.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | required | A GeoPackage file, or a folder of GeoPackages |
+| **--class-field** | required | Field to merge by |
+| **--output-path** | file input: required. Folder input: **merged\_\<input-layer\>.gpkg** in the folder | Output GeoPackage |
+| **--input-layer** | all layers | Process one layer. Required for folder input |
+| **--output-layer** | **\<input-layer\>\_merged** (file input), **\<input-layer\>** (folder input) | Output layer name, with **--input-layer** only |
+| **--simplify-tolerance** | **0** (off) | Coverage simplification in metres |
+| **--processing-crs** | **EPSG:2193** | Metric CRS for merging and simplifying |
+| **--target-crs** | folder input: **EPSG:4167**. File input: source CRS | Output CRS, applied after merging and simplifying |
+| **--overwrite** | off | Replace matching output layers (file input) or the output file (folder input) |
+
+**File input** processes each layer and writes it to the output, keeping other
+layers already in the output GeoPackage. Output stays in the source CRS unless
+**--target-crs** is given. If the source CRS is not metric, simplification is
+done in **--processing-crs** and the result is transformed back.
+
+**Folder input** reads **--input-layer** from every **\*.gpkg** in the folder,
+skipping files without it. Everything is transformed to **--processing-crs**,
+merged and simplified, then transformed to **--target-crs**.
+
+Simplification moves each shared boundary once, so neighbouring classes stay
+free of gaps and overlaps. Start with the raster pixel size.
+
+Log: **\<output-stem\>\_merge\_polygons.log**.
+
+## smooth-polygons
+
+Simplifies and smooths polygon boundaries with Chaikin corner-cutting. Other
+attributes are kept.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | required | Input GeoPackage |
+| **--output-path** | required | Output GeoPackage |
+| **--input-layer** | all layers | Process one layer |
+| **--output-layer** | **\<input-layer\>\_smoothed** | Output layer name, with **--input-layer** only |
+| **--tolerance** | **0** | Coverage simplification before smoothing, in metres |
+| **--smoothing-iterations** | **1** | Chaikin passes. **0** simplifies only |
+| **--processing-crs** | **EPSG:2193** | Metric CRS used while processing. Output returns to each layer's source CRS |
+| **--overwrite** | off | Replace matching output layers |
+
+Each iteration roughly doubles the vertex count. Classes are smoothed
+independently, so small gaps or overlaps can appear between them.
+
+Log: **\<output-stem\>\_smooth\_polygons.log**.
+
+## reproject-geopackage
+
+Reprojects every layer of a GeoPackage. Each layer's source CRS is read from
+the layer and reported.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | required | Input GeoPackage |
+| **--output-path** | required | Output GeoPackage |
+| **--target-crs** | required | Target CRS, for example **EPSG:4167** |
+| **--overwrite** | off | Replace an existing output, or the input when both paths are the same |
+
+Log: **\<output-stem\>\_reproject\_geopackage.log**.

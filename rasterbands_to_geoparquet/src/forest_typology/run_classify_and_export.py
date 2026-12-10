@@ -1,6 +1,7 @@
 """Create and classify local VRT files for one year of forest typology rasters.
 
-The script reads ``items.parquet`` by default, selects TIFF references for
+The script reads a catalog GeoParquet (``--catalog-path``) or a references
+YAML (``--hrefs-path``), selects TIFF references for
 ``--year``, and processes them sequentially. Each HTTP(S) TIFF gets a local
 VRT followed by a classified ``-class.tif``. The classified TIFF is exported
 to a year-specific GeoPackage and then deleted by default.
@@ -10,7 +11,8 @@ default); add more hosts with ``--allowed-host``.
 
 Example::
 
-    uv run python src\\run_classify_and_export.py --year 2025 ^
+    uv run classify-and-export --year 2025 ^
+      --catalog-path C:\\data\\catalog\\items.parquet ^
       --output-folder C:\\data\\forest-typology-2025
 """
 
@@ -24,11 +26,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 
-from src.classify_and_export_forest_typology import (
+from src.common.logging_utils import close_logging as _close_logging
+from src.common.logging_utils import configure_logging as _configure_logging
+from src.forest_typology.classify_and_export_forest_typology import (
     DEFAULT_ALLOWED_HOSTS,
     DEFAULT_BANDS,
     DEFAULT_CATALOG_HREF_FIELD,
-    DEFAULT_CATALOG_PATH,
     DEFAULT_CATALOG_YEAR_FIELD,
     DEFAULT_HREFS_PATH,
     DEFAULT_LAYERS_PATH,
@@ -44,31 +47,13 @@ from src.classify_and_export_forest_typology import (
 
 def configure_logging(output_folder: str | Path, year: int) -> Path:
     """Log progress to stdout and a year-specific file in the output folder."""
-    folder = Path(output_folder)
-    folder.mkdir(parents=True, exist_ok=True)
-    log_path = folder / f"classify_and_export_forest_typology_{year}.log"
-
-    close_logging()
-    logger.setLevel(logging.INFO)
-    logger.propagate = False
-    formatter = logging.Formatter(
-        "%(asctime)s %(levelname)s %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-    stream_handler = logging.StreamHandler(sys.stdout)
-    stream_handler.setFormatter(formatter)
-    file_handler = logging.FileHandler(log_path, encoding="utf-8")
-    file_handler.setFormatter(formatter)
-    logger.addHandler(stream_handler)
-    logger.addHandler(file_handler)
-    return log_path
+    log_path = Path(output_folder) / f"classify_and_export_forest_typology_{year}.log"
+    return _configure_logging(logger, log_path, stdout=True)
 
 
 def close_logging() -> None:
     """Close and remove handlers configured by this module."""
-    for handler in tuple(logger.handlers):
-        handler.close()
-        logger.removeHandler(handler)
+    _close_logging(logger)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -85,19 +70,18 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help="Local folder for generated VRT, TIFF, and GeoPackage files.",
     )
-    source_group = parser.add_mutually_exclusive_group()
+    source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument(
         "--catalog-path",
         type=Path,
-        default=DEFAULT_CATALOG_PATH,
-        help=f"Catalog GeoParquet path (default: {DEFAULT_CATALOG_PATH}).",
+        help="Catalog GeoParquet listing the rasters, such as items.parquet.",
     )
     source_group.add_argument(
         "--hrefs-path",
         type=Path,
         help=(
-            "Use a legacy references YAML instead of the catalog "
-            f"(original default: {DEFAULT_HREFS_PATH})."
+            "Use a references YAML instead of a catalog, such as "
+            f"{DEFAULT_HREFS_PATH}."
         ),
     )
     parser.add_argument(
@@ -147,7 +131,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Allow replacement if an output appears while processing.",
+        help=(
+            "Rebuild class TIFFs and replace GeoPackage layers that already "
+            "exist; existing layers are skipped by default."
+        ),
     )
     return parser
 

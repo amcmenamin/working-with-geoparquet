@@ -4,7 +4,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import Point
 
-from src.reproject_geopackage import GeoPackageReprojector, main
+from src.vector.reproject_geopackage import GeoPackageReprojector, main
 
 
 def _write_layer(
@@ -86,3 +86,23 @@ def test_main_logs_each_layer_crs(
         encoding="utf-8"
     )
     assert "Layer: forest" in log
+
+
+def test_reprojector_names_geometry_column_geometry(tmp_path: Path) -> None:
+    import sqlite3
+
+    source = tmp_path / "source.gpkg"
+    output = tmp_path / "output.gpkg"
+    _write_layer(source, "forest", Point(500_000, 5_800_000))
+
+    GeoPackageReprojector(
+        source_path=source,
+        output_path=output,
+        target_crs="EPSG:4167",
+    ).reproject()
+
+    with sqlite3.connect(output) as connection:
+        columns = connection.execute(
+            "SELECT column_name FROM gpkg_geometry_columns"
+        ).fetchall()
+    assert columns == [("geometry",)]
