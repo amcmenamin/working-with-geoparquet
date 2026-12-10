@@ -9,6 +9,8 @@ processing the Forest Typology dataset published on Source Cooperative:
 <https://source.coop/epoch/forest-typology-2020>
 
 The main control point for the Forest Typology workflow is
+**src\\run\_classify\_and\_export.py**, which handles the command line and
+logging. The processing steps are in
 **src\\classify\_and\_export\_forest\_typology.py**. The workflow:
 
 1. Identifies the TIFF references for a selected year.
@@ -55,7 +57,7 @@ the paths for your environment.
 ### 1. Classify and export the selected year
 
 ```powershell
-uv run python src\classify_and_export_forest_typology.py `
+uv run python src\run_classify_and_export.py `
   --year 2024 `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --output-folder C:\Data\forests\forest-typology-2024
@@ -69,7 +71,7 @@ By default, classification uses bands **1 2 4 5 6 7** and a minimum confidence
 of **130**. Override these settings when needed:
 
 ```powershell
-uv run python src\classify_and_export_forest_typology.py `
+uv run python src\run_classify_and_export.py `
   --year 2024 `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --output-folder C:\Data\forests\forest-typology-2024 `
@@ -94,7 +96,7 @@ existing layers.
 If a catalog is not available, the legacy references file can be used instead:
 
 ```powershell
-uv run python src\classify_and_export_forest_typology.py `
+uv run python src\run_classify_and_export.py `
   --year 2024 `
   --hrefs-path src\nz_forest_typology_hrefs.yml `
   --output-folder C:\Data\forests\forest-typology-2024
@@ -188,7 +190,7 @@ successful run should leave:
 Use the command-line help to review all available options:
 
 ```powershell
-uv run python src\classify_and_export_forest_typology.py --help
+uv run python src\run_classify_and_export.py --help
 uv run python src\merge_polygons.py --help
 uv run python src\smooth_polygons.py --help
 uv run python src\reproject_geopackage.py --help

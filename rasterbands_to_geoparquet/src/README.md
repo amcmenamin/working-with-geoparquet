@@ -82,7 +82,9 @@ natural = **1, 2, 7**, exotic = **3, 4**, tree crops = **5**, and other = **6**.
 
 ## Process forest typology references by year
 
-**classify\_and\_export\_forest\_typology.py** reads **items.parquet** by default,
+**run\_classify\_and\_export.py** is the command-line entry point; the processing
+steps are in **classify\_and\_export\_forest\_typology.py**. It reads
+**items.parquet** by default,
 selects one year using **forty:year**, and reads TIFF links from
 **assets.data.href**. Only the top-level **forty:year** and **assets** catalog
 columns are loaded; spatial columns are not required. It processes each raster
@@ -90,7 +92,7 @@ reference in sequence, creating the VRT and then an intermediate classified
 TIFF:
 
 ```cmd
-uv run python src\classify_and_export_forest_typology.py --year 2025 ^
+uv run python src\run_classify_and_export.py --year 2025 ^
   --output-folder C:\Data\forests\forest-typology-2025
 ```
 
@@ -101,7 +103,7 @@ Use **--hrefs-path** to explicitly fall back to the legacy references YAML.
 For example, use a local catalog Parquet file explicitly:
 
 ```cmd
-uv run python src\classify_and_export_forest_typology.py --year 2025 ^
+uv run python src\run_classify_and_export.py --year 2025 ^
   --catalog-path C:\Data\forests\forest-typology-2025\items.parquet ^
   --output-folder C:\Data\forests\forest-typology-2025
 ```
@@ -136,7 +138,7 @@ Use **--help** to see all options for either utility:
 ```cmd
 uv run python src\create_single_tiff_vrt.py --help
 uv run python src\classify_vrt_bands.py --help
-uv run python src\classify_and_export_forest_typology.py --help
+uv run python src\run_classify_and_export.py --help
 ```
 
 ## Add forest class names to GeoPackage layers

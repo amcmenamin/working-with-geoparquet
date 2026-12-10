@@ -11,9 +11,9 @@ from src.classify_and_export_forest_typology import (
     load_hrefs_from_catalog,
     load_hrefs_for_year,
     load_layer_configs,
-    main,
     validate_references,
 )
+from src.run_classify_and_export import main
 
 
 def test_validate_references_accepts_default_host() -> None:
