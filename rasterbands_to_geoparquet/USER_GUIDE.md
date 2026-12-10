@@ -15,11 +15,27 @@ For a short tour of every tool see **README.md**. For every option see
 | 1 | **classify-and-export** | One GeoPackage per map sheet, with a layer per forest class |
 | 2 | **merge-polygons** | Touching polygons of the same class dissolved into one |
 | 3 | **smooth-polygons** (optional) | Simplified, rounded boundaries |
-| 4 | **reproject-geopackage** | Output in the CRS you need, such as NZGD2000 |
+| 4 | **reproject-geopackage** | Output in the CRS you need, such as NZTM2000 |
 | 5 | **add-forest-class-name** (optional) | A readable **class\_name** column on each class layer |
 
 Check the log files and look at the output in a GIS after each step before
 using the results.
+
+### Folder layout
+
+The examples use 2017. Each year has its own folder, and each step writes to a
+subfolder named after the step:
+
+| Folder | Written by | Contents |
+| --- | --- | --- |
+| **C:\\Data\\forests\\forest-typology-2017** | Step 1 | **raster\_\<map-sheet\>\_2017.gpkg**, VRTs and log |
+| **...\\forest-typology-2017\\merge** | Step 2 | **forests.gpkg** |
+| **...\\forest-typology-2017\\smooth** | Step 3 | **forests.gpkg** |
+| **...\\forest-typology-2017\\epsg-2193** | Step 4 | **forests\_nztm.gpkg** |
+
+For another year, change the year in the folder name and in **--year**. See
+[Full workflow: 2017 and 2025](#full-workflow-2017-and-2025) for every command
+in order.
 
 ## Before you start
 
@@ -57,9 +73,9 @@ uv run python -m src.run_extract_geoparquet `
 
 ```powershell
 uv run classify-and-export `
-  --year 2024 `
+  --year 2017 `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
-  --output-folder C:\Data\forests\forest-typology-2024
+  --output-folder C:\Data\forests\forest-typology-2017
 ```
 
 For each raster in the selected year, one at a time, the command:
@@ -70,6 +86,9 @@ For each raster in the selected year, one at a time, the command:
 3. Polygonizes the classes into layers in that raster's map-sheet GeoPackage.
 4. Deletes the intermediate classified TIFF.
 
+Make sure **--year** matches the year in **--output-folder**, so that each
+year's results stay in their own folder.
+
 ### Classification settings
 
 By default the command compares bands **1 2 4 5 6 7** and needs a winning score
@@ -77,9 +96,9 @@ of at least **130**. Change these with **--bands** and **--minimum-confidence**:
 
 ```powershell
 uv run classify-and-export `
-  --year 2024 `
+  --year 2017 `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
-  --output-folder C:\Data\forests\forest-typology-2024 `
+  --output-folder C:\Data\forests\forest-typology-2017 `
   --bands 1 2 4 5 6 7 `
   --minimum-confidence 100
 ```
@@ -101,12 +120,12 @@ Use **--layers-path** to supply a different layer file.
 
 In the output folder:
 
-- **raster\_\<map-sheet\>\_2024.gpkg**: one GeoPackage per map sheet, such as
-  **raster\_60H\_2024.gpkg**. Every tile on that sheet is appended to the same
+- **raster\_\<map-sheet\>\_2017.gpkg**: one GeoPackage per map sheet, such as
+  **raster\_60H\_2017.gpkg**. Every tile on that sheet is appended to the same
   layers. Polygons keep the tile's UTM coordinate system and have a **value**
   column holding the class.
 - **\<tile\>.vrt**: one VRT per tile, kept so reruns are faster.
-- **classify\_and\_export\_forest\_typology\_2024.log**: progress, skipped layers
+- **classify\_and\_export\_forest\_typology\_2017.log**: progress, skipped layers
   and errors. Progress is also printed to the console.
 
 Pass **--keep-class-tiffs** to keep the **\<tile\>-class.tif** files for
@@ -133,9 +152,9 @@ catalog with **--hrefs-path**:
 
 ```powershell
 uv run classify-and-export `
-  --year 2024 `
+  --year 2017 `
   --hrefs-path src\forest_typology\config\nz_forest_typology_hrefs.yml `
-  --output-folder C:\Data\forests\forest-typology-2024
+  --output-folder C:\Data\forests\forest-typology-2017
 ```
 
 Every reference must be an HTTPS URL on **data.source.coop**. Use
@@ -148,7 +167,8 @@ Polygonizing tile by tile leaves a seam wherever a forest crosses a tile edge.
 class. Polygons that are separate, or that touch only at a corner, stay
 separate.
 
-There are two ways to run it. Choose one.
+There are two ways to run it. Option B is the usual choice: it merges across
+all map sheets and UTM zones, and the later steps follow it.
 
 ### Option A: one map sheet at a time
 
@@ -156,9 +176,9 @@ Give a GeoPackage file. Every layer is merged and keeps its name:
 
 ```powershell
 uv run merge-polygons `
-  --input-path C:\Data\forests\forest-typology-2024\raster_60H_2024.gpkg `
+  --input-path C:\Data\forests\forest-typology-2017\raster_60H_2017.gpkg `
   --class-field value `
-  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\merge\raster_60H_2017_utm.gpkg `
   --simplify-tolerance 10
 ```
 
@@ -168,60 +188,56 @@ the slowest to merge, and not used downstream. To include it, add
 **--skip-layers other\_land crops\_agroforestry**.
 
 The output stays in the source UTM coordinate system, so reproject it in step 4.
-Alternatively, add **--target-crs EPSG:4167** to write the merged output
-directly in NZGD2000.
+Alternatively, add **--target-crs EPSG:2193** to write the merged output
+directly in NZTM2000.
 
 ### Option B: one layer across all map sheets
 
-Give the folder and a layer name. That layer is read from every GeoPackage in
-the folder; files without it are skipped:
-
-```powershell
-uv run merge-polygons `
-  --input-path C:\Data\forests\forest-typology-2024 `
-  --input-layer primary_forest `
-  --class-field value `
-  --simplify-tolerance 10
-```
-
-This writes **merge\\merged\_primary\_forest.gpkg** inside the input folder,
-creating the **merge** folder if needed. To write somewhere else, give
-**--output-path** either a folder, which receives
-**merged\_\<input-layer\>.gpkg**, or a full **.gpkg** file path:
+Give the year folder and a layer name. That layer is read from every
+GeoPackage in the folder; files without it are skipped. To collect all the
+layers in one database, give every run the same **.gpkg** file. The first run
+creates it and later runs add their layer:
 
 ```powershell
 uv run merge-polygons `
   --input-path C:\Data\forests\forest-typology-2017 `
-  --output-path C:\Data\forests\forest-typology-2017\merge `
-  --input-layer crops_agroforestry `
+  --input-layer primary_forest `
+  --output-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
   --class-field value `
   --simplify-tolerance 10
 ```
 
-Run it once per layer you need. To collect all the layers in one database,
-give every run the same **.gpkg** file. The first run creates it and later runs
-add their layer:
+Run it once per layer you need, or loop over the layers:
 
 ```powershell
-foreach ($layer in "primary_forest", "natural_regen_forest", "plantation_forest") {
+foreach ($layer in "primary_forest", "natural_regen_forest", "plantation_forest", "crops_agroforestry") {
   uv run merge-polygons `
     --input-path C:\Data\forests\forest-typology-2017 `
-    --output-path C:\Data\forests\forest-typology-2017\merge\data.gpkg `
     --input-layer $layer `
+    --output-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
     --class-field value `
     --simplify-tolerance 10
 }
 ```
+
+The output layer keeps the input layer's name. Use **--output-layer** to give
+it a different name.
+
+Without **--output-path**, each layer is written to its own file,
+**merge\\merged\_\<input-layer\>.gpkg**, inside the input folder. If
+**--output-path** is a folder rather than a **.gpkg** file, that folder
+receives **merged\_\<input-layer\>.gpkg**. The **merge** folder is created if
+needed.
 
 A layer that already exists in the database is not replaced unless you add
 **--overwrite**; other layers are always kept. Only GeoPackages directly in the
 input folder are read, and the output is never read, so earlier results are
 never merged again.
 
-Map sheets in different UTM zones are
-combined by transforming them to **EPSG:2193** for the merge
-(**--processing-crs**). The result is written in **EPSG:4167**
-(**--target-crs**), so step 4 is not needed for this option.
+Map sheets in different UTM zones are combined by transforming them to
+**EPSG:2193** for the merge (**--processing-crs**). The result is written in
+**EPSG:4167** (NZGD2000) by default. Reproject it in step 4, or add
+**--target-crs EPSG:2193** to write NZTM2000 directly.
 
 ### Reducing vertices
 
@@ -244,9 +260,10 @@ The merged output keeps only the class field and geometry.
 ## Step 3: Smooth boundaries (optional)
 
 **smooth-polygons** rounds off stepped boundaries with Chaikin corner-cutting.
-Layers already in metres, such as the UTM output of step 2, are processed as
-they are. Other layers are transformed to **EPSG:2193** (**--processing-crs**)
-for processing and back again.
+Layers already in metres, such as the Option A UTM output of step 2, are
+processed as they are. Other layers, such as the Option B output in
+**EPSG:4167**, are transformed to **EPSG:2193** (**--processing-crs**) for
+processing and back again.
 
 Simplify in step 2 rather than here: a simplified layer smooths faster and
 gives a smaller file. **--tolerance** runs the same simplification, for layers
@@ -254,8 +271,8 @@ that were not simplified when merged.
 
 ```powershell
 uv run smooth-polygons `
-  --input-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_utm.gpkg `
-  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_smoothed.gpkg `
+  --input-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\smooth\forests.gpkg `
   --smoothing-iterations 2
 ```
 
@@ -277,14 +294,17 @@ Things to know before smoothing:
 
 ## Step 4: Reproject
 
-Reproject the result to the coordinate system you need, such as NZGD2000:
+Reproject the result to the coordinate system you need, such as NZTM2000
+(**EPSG:2193**, metres):
 
 ```powershell
 uv run reproject-geopackage `
-  --input-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024_smoothed.gpkg `
-  --output-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024.gpkg `
-  --target-crs EPSG:4167
+  --input-path C:\Data\forests\forest-typology-2017\smooth\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\epsg-2193\forests_nztm.gpkg `
+  --target-crs EPSG:2193
 ```
+
+If you skipped step 3, use **merge\\forests.gpkg** as the input.
 
 The source coordinate system is read from each layer, so it does not need to be
 given. The input GeoPackage is not changed. A
@@ -298,7 +318,7 @@ forest", to every layer whose name is listed in
 
 ```powershell
 uv run add-forest-class-name `
-  --input-path C:\Data\forests\forest-typology-2024\combined\raster_60H_2024.gpkg
+  --input-path C:\Data\forests\forest-typology-2017\epsg-2193\forests_nztm.gpkg
 ```
 
 Run this last. It changes the GeoPackage in place, and **merge-polygons** drops
@@ -306,14 +326,75 @@ any column other than the class field. Other layers are left unchanged. The
 command stops without changing anything if a layer already has a **class\_name**
 column.
 
+## Full workflow: 2017 and 2025
+
+The same sequence for each year: classify and export, merge each layer across
+all map sheets, smooth, then project to NZTM2000.
+
+### 2017
+
+```powershell
+uv run classify-and-export `
+  --year 2017 `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --output-folder C:\Data\forests\forest-typology-2017
+
+foreach ($layer in "primary_forest", "natural_regen_forest", "plantation_forest", "crops_agroforestry") {
+  uv run merge-polygons `
+    --input-path C:\Data\forests\forest-typology-2017 `
+    --input-layer $layer `
+    --output-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
+    --class-field value `
+    --simplify-tolerance 10
+}
+
+uv run smooth-polygons `
+  --input-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\smooth\forests.gpkg `
+  --smoothing-iterations 2
+
+uv run reproject-geopackage `
+  --input-path C:\Data\forests\forest-typology-2017\smooth\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\epsg-2193\forests_nztm.gpkg `
+  --target-crs EPSG:2193
+```
+
+### 2025
+
+```powershell
+uv run classify-and-export `
+  --year 2025 `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --output-folder C:\Data\forests\forest-typology-2025
+
+foreach ($layer in "primary_forest", "natural_regen_forest", "plantation_forest", "crops_agroforestry") {
+  uv run merge-polygons `
+    --input-path C:\Data\forests\forest-typology-2025 `
+    --input-layer $layer `
+    --output-path C:\Data\forests\forest-typology-2025\merge\forests.gpkg `
+    --class-field value `
+    --simplify-tolerance 10
+}
+
+uv run smooth-polygons `
+  --input-path C:\Data\forests\forest-typology-2025\merge\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2025\smooth\forests.gpkg `
+  --smoothing-iterations 2
+
+uv run reproject-geopackage `
+  --input-path C:\Data\forests\forest-typology-2025\smooth\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2025\epsg-2193\forests_nztm.gpkg `
+  --target-crs EPSG:2193
+```
+
 ## Checking results
 
-A successful run leaves:
+A successful run leaves, in each year folder:
 
-1. Map-sheet GeoPackages in the year output folder.
-2. Merged (and optionally smoothed) GeoPackages, for example in a **combined**
-   folder.
-3. A final GeoPackage in the target coordinate system.
+1. Map-sheet GeoPackages, such as **raster\_60H\_2017.gpkg**.
+2. **merge\\forests.gpkg**, with one layer per merged class.
+3. **smooth\\forests.gpkg**, if you ran step 3.
+4. **epsg-2193\\forests\_nztm.gpkg**, the final output in NZTM2000.
 
 Each step writes a log file beside its output. The log records the inputs,
 layers processed, feature counts, skipped items and any errors, and ends with
