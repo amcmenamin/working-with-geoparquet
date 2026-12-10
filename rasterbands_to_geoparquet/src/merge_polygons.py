@@ -42,7 +42,8 @@ def merge_polygons(
 
     geometry_name = polygons.geometry.name
     frame = polygons[[class_field, geometry_name]]
-    frame = frame[frame.geometry.notna() & ~frame.geometry.is_empty]
+    present = ~shapely.is_missing(frame.geometry.values)
+    frame = frame[present & ~frame.geometry.is_empty.to_numpy()]
     invalid = ~frame.geometry.is_valid
     if invalid.any():
         logger.info("Repairing %s invalid geometries before dissolve", invalid.sum())

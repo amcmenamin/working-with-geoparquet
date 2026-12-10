@@ -46,7 +46,10 @@ class RasterToBands:
         self.output_folder.mkdir(parents=True, exist_ok=True)
         source_name = Path(urlparse(source_string).path).stem or "raster"
 
-        rasterio_options = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR"}
+        rasterio_options = {
+            "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+            "GDAL_VRT_ENABLE_PYTHON": "NO",
+        }
         bundled_proj_data = Path(rasterio.__file__).parent / "proj_data"
         if bundled_proj_data.is_dir():
             rasterio_options["PROJ_DATA"] = str(bundled_proj_data)

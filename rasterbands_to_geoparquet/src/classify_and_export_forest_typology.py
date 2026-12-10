@@ -41,6 +41,7 @@ DEFAULT_CATALOG_HREF_FIELD = "assets"
 DEFAULT_LAYERS_PATH = Path(__file__).with_name("forest_typology_layers.yml")
 DEFAULT_BANDS = (1, 2, 4, 5, 6, 7)
 DEFAULT_MINIMUM_CONFIDENCE = 130.0
+DEFAULT_ALLOWED_HOSTS = ("data.source.coop",)
 
 
 def configure_logging(output_folder: str | Path, year: int) -> Path:
@@ -214,6 +215,29 @@ def load_hrefs_from_catalog(
             f"{href_field!r}"
         )
     return tuple(references)
+
+
+def validate_references(
+    references: Sequence[str],
+    allowed_hosts: Sequence[str] = DEFAULT_ALLOWED_HOSTS,
+) -> None:
+    """Require every raster reference to be an HTTPS URL on an allowed host.
+
+    Catalog and YAML references come from data files, so they are checked
+    before any of them is opened: this blocks plain HTTP, local file paths,
+    GDAL virtual paths (``/vsi...``) and unexpected servers.
+    """
+    hosts = {host.lower() for host in allowed_hosts}
+    for reference in references:
+        parsed = urlparse(reference)
+        if parsed.scheme.lower() != "https":
+            raise ValueError(f"Raster reference must use https: {reference}")
+        if (parsed.hostname or "").lower() not in hosts:
+            allowed = ", ".join(sorted(hosts)) or "(none)"
+            raise ValueError(
+                f"Raster reference host is not allowed: {reference}. "
+                f"Allowed hosts: {allowed}; add one with --allowed-host"
+            )
 
 
 def load_layer_configs(layers_path: str | Path) -> tuple[LayerExportConfig, ...]:
@@ -526,6 +550,16 @@ def _parser() -> argparse.ArgumentParser:
         help=f"Catalog TIFF URL field (default: {DEFAULT_CATALOG_HREF_FIELD}).",
     )
     parser.add_argument(
+        "--allowed-host",
+        dest="allowed_hosts",
+        action="append",
+        help=(
+            "Host that raster references may use, over HTTPS only; repeat "
+            "for more than one (default: "
+            f"{', '.join(DEFAULT_ALLOWED_HOSTS)})."
+        ),
+    )
+    parser.add_argument(
         "--bands",
         type=int,
         nargs="+",
@@ -573,6 +607,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 href_field=arguments.catalog_href_field,
             )
             references_source = arguments.catalog_path
+        validate_references(
+            references,
+            arguments.allowed_hosts or DEFAULT_ALLOWED_HOSTS,
+        )
         layer_configs = load_layer_configs(arguments.layers_path)
     except (FileNotFoundError, ValueError) as error:
         logger.error("%s", error)

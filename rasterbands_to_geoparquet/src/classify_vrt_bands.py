@@ -84,7 +84,10 @@ def classify_vrt_bands(
         raise FileExistsError(f"Output file already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    rasterio_options = {"GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR"}
+    rasterio_options = {
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "GDAL_VRT_ENABLE_PYTHON": "NO",
+    }
     bundled_proj_data = Path(rasterio.__file__).parent / "proj_data"
     if bundled_proj_data.is_dir():
         rasterio_options["PROJ_DATA"] = str(bundled_proj_data)

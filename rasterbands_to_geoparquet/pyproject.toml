@@ -5,13 +5,13 @@ description = "Convert local or cloud-hosted raster cells and band values to Geo
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "geopandas>=1.0",
+    "geopandas>=1.1",
     "numpy>=2.0",
     "pandas>=2.2",
     "pyarrow>=17",
     "pyproj>=3.7",
     "rasterio>=1.4",
-    "shapely>=2.0",
+    "shapely>=2.1",
     "pyyaml>=6",
     "shapelysmooth>=0.2.1",
 ]

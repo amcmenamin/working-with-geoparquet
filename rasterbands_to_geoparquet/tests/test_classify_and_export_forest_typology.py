@@ -12,7 +12,38 @@ from src.classify_and_export_forest_typology import (
     load_hrefs_for_year,
     load_layer_configs,
     main,
+    validate_references,
 )
+
+
+def test_validate_references_accepts_default_host() -> None:
+    validate_references(
+        ["https://data.source.coop/epoch/forest-typology-2020/v2_beta/a.tif"]
+    )
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "http://data.source.coop/a.tif",
+        "https://evil.example.com/a.tif",
+        "https://data.source.coop.evil.example.com/a.tif",
+        "C:\\data\\a.tif",
+        "/etc/a.tif",
+        "/vsicurl/https://data.source.coop/a.tif",
+        "file:///C:/data/a.tif",
+    ],
+)
+def test_validate_references_rejects_unexpected_sources(reference: str) -> None:
+    with pytest.raises(ValueError):
+        validate_references([reference])
+
+
+def test_validate_references_accepts_extra_allowed_host() -> None:
+    validate_references(
+        ["https://Example.com/a.tif"],
+        allowed_hosts=["example.com"],
+    )
 
 
 def _write_hrefs(path: Path) -> None:
@@ -208,6 +239,8 @@ def test_main_reports_each_selected_reference(
             str(layers_path),
             "--output-folder",
             str(output_folder),
+            "--allowed-host",
+            "example.com",
         ]
     )
 
