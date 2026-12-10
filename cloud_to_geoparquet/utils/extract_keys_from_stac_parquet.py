@@ -58,13 +58,14 @@ def parse_fields(fields_str: str) -> list[str]:
 	return fields
 
 
+def quote_identifier(name: str) -> str:
+	"""Quote a single SQL identifier, escaping embedded double quotes."""
+	return '"' + name.replace('"', '""') + '"'
+
+
 def quote_field_name(field: str) -> str:
-	"""Quote a field name if it contains special characters."""
-	if "." in field or ":" in field:
-		# Already contains special chars, quote it
-		parts = field.split(".")
-		return ".".join(f'"{part}"' for part in parts)
-	return field
+	"""Quote every part of a (possibly dotted) field path for safe use in SQL."""
+	return ".".join(quote_identifier(part) for part in field.split("."))
 
 
 def extract_fields(
@@ -109,14 +110,27 @@ def extract_fields(
 		# Filter fields to only those that exist
 		selected_fields = []
 		for field in fields:
+			if '"' in field or any(not part for part in field.split(".")):
+				logger.warning(f"Invalid field name, skipping: {field}")
+				continue
 			# Handle dotted field paths
 			if "." in field:
-				# For nested fields like "assets.visual.href", DuckDB uses struct access
+				# For nested fields like "assets.visual.href", DuckDB uses struct access.
+				# Check the full path exists by running a zero-row probe query.
 				base_field = field.split(".")[0]
-				if base_field in available_columns:
-					selected_fields.append(field)
-				else:
+				if base_field not in available_columns:
 					logger.warning(f"Field not found: {field}")
+					continue
+				try:
+					connection.execute(
+						f"SELECT {quote_field_name(field)} "
+						"FROM read_parquet(?) LIMIT 0",
+						[str(input_path)],
+					)
+				except duckdb.Error:
+					logger.warning(f"Field not found: {field}")
+					continue
+				selected_fields.append(field)
 			else:
 				if field in available_columns:
 					selected_fields.append(field)
