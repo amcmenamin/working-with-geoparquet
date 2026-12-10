@@ -7,8 +7,10 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 
 import geopandas as gpd
 import numpy as np
@@ -376,6 +378,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Error: --output-path is required for GeoPackage file input", file=sys.stderr)
         return 1
     log_path = configure_logging(output_path, "merge_polygons")
+    start_time = datetime.now().astimezone()
+    start_counter = perf_counter()
+    logger.info("Start time: %s", start_time.isoformat(timespec="seconds"))
+    print(f"Start time: {start_time.isoformat(timespec='seconds')}")
     logger.info("Input path: %s", args.input_path)
     logger.info("Output GeoPackage: %s", Path(output_path).resolve())
     try:
@@ -440,6 +446,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Log: {log_path}")
         return 0
     finally:
+        end_time = datetime.now().astimezone()
+        elapsed = timedelta(seconds=perf_counter() - start_counter)
+        logger.info("End time: %s", end_time.isoformat(timespec="seconds"))
+        logger.info("Delta time: %s", elapsed)
+        print(f"End time: {end_time.isoformat(timespec='seconds')}")
+        print(f"Delta time: {elapsed}")
         close_logging()
 
 

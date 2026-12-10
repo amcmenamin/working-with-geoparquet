@@ -6,7 +6,9 @@ import argparse
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 
 import geopandas as gpd
 from pyproj import CRS
@@ -214,6 +216,10 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     log_path = configure_logging(args.output_path, "smooth_polygons")
+    start_time = datetime.now().astimezone()
+    start_counter = perf_counter()
+    logger.info("Start time: %s", start_time.isoformat(timespec="seconds"))
+    print(f"Start time: {start_time.isoformat(timespec='seconds')}")
     try:
         print(f"Processing GeoPackage: {args.input_path}")
         result = GeoPackagePolygonSmoother(
@@ -242,6 +248,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Log: {log_path}")
         return 0
     finally:
+        end_time = datetime.now().astimezone()
+        elapsed = timedelta(seconds=perf_counter() - start_counter)
+        logger.info("End time: %s", end_time.isoformat(timespec="seconds"))
+        logger.info("Delta time: %s", elapsed)
+        print(f"End time: {end_time.isoformat(timespec='seconds')}")
+        print(f"Delta time: {elapsed}")
         close_logging()
 
 

@@ -20,7 +20,9 @@ import argparse
 import logging
 import sys
 from collections.abc import Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 
 from src.classify_and_export_forest_typology import (
     DEFAULT_ALLOWED_HOSTS,
@@ -154,35 +156,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     arguments = parser.parse_args(argv)
     log_path = configure_logging(arguments.output_folder, arguments.year)
+    start_time = datetime.now().astimezone()
+    start_counter = perf_counter()
+    logger.info("Start time: %s", start_time.isoformat(timespec="seconds"))
     try:
-        if arguments.hrefs_path is not None:
-            references = load_hrefs_for_year(arguments.hrefs_path, arguments.year)
-            references_source = arguments.hrefs_path
-        else:
-            references = load_hrefs_from_catalog(
-                arguments.catalog_path,
-                arguments.year,
-                year_field=arguments.catalog_year_field,
-                href_field=arguments.catalog_href_field,
+        try:
+            if arguments.hrefs_path is not None:
+                references = load_hrefs_for_year(
+                    arguments.hrefs_path,
+                    arguments.year,
+                )
+                references_source = arguments.hrefs_path
+            else:
+                references = load_hrefs_from_catalog(
+                    arguments.catalog_path,
+                    arguments.year,
+                    year_field=arguments.catalog_year_field,
+                    href_field=arguments.catalog_href_field,
+                )
+                references_source = arguments.catalog_path
+            validate_references(
+                references,
+                arguments.allowed_hosts or DEFAULT_ALLOWED_HOSTS,
             )
-            references_source = arguments.catalog_path
-        validate_references(
-            references,
-            arguments.allowed_hosts or DEFAULT_ALLOWED_HOSTS,
-        )
-        layer_configs = load_layer_configs(arguments.layers_path)
-    except (FileNotFoundError, ValueError) as error:
-        logger.error("%s", error)
-        close_logging()
-        parser.error(str(error))
+            layer_configs = load_layer_configs(arguments.layers_path)
+        except (FileNotFoundError, ValueError) as error:
+            logger.error("%s", error)
+            parser.error(str(error))
 
-    logger.info("Log file: %s", log_path)
-    logger.info("References file: %s", references_source)
-    logger.info("Selected year: %s", arguments.year)
-    logger.info("Reference count: %s", len(references))
-    logger.info("Layers file: %s", arguments.layers_path)
-    logger.info("Layer count: %s", len(layer_configs))
-    try:
+        logger.info("Log file: %s", log_path)
+        logger.info("References file: %s", references_source)
+        logger.info("Selected year: %s", arguments.year)
+        logger.info("Reference count: %s", len(references))
+        logger.info("Layers file: %s", arguments.layers_path)
+        logger.info("Layer count: %s", len(layer_configs))
         result = classify_references_for_year(
             references,
             arguments.year,
@@ -199,9 +206,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             len(result.class_tiff_paths),
         )
         logger.info("GeoPackage count: %s", len(result.gpkg_paths))
+        return 0
     finally:
+        end_time = datetime.now().astimezone()
+        elapsed = timedelta(seconds=perf_counter() - start_counter)
+        logger.info("End time: %s", end_time.isoformat(timespec="seconds"))
+        logger.info("Elapsed time: %s", elapsed)
         close_logging()
-    return 0
 
 
 if __name__ == "__main__":

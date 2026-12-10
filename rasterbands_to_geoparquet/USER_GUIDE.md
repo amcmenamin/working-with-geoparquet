@@ -107,7 +107,7 @@ uv run python src\run_classify_and_export.py `
   --output-folder C:\Data\forests\forest-typology-2024
 ```
 
-### 2. Merge polygons
+### 2. Merge and Smooth polygons
 
 Use the **value** field to merge the polygon classes in a generated GeoPackage:
 

@@ -249,6 +249,7 @@ def test_main_reports_each_selected_reference(
     assert "Selected year: 2025" in output
     assert "Reference count: 2" in output
     assert "Layer count: 4" in output
+    assert "Start time: " in output
     assert (
         "[1/2] Source: https://example.com/2025/raster_60H_20_1_1.tif"
         in output
@@ -260,6 +261,8 @@ def test_main_reports_each_selected_reference(
     assert "Created VRT count: 2" in output
     assert "Created class TIFF count: 2" in output
     assert "GeoPackage count: 1" in output
+    assert "End time: " in output
+    assert "Elapsed time: " in output
     assert "https://example.com/2024/raster_59H_20_1_1.tif" not in output
     assert sorted(path.name for path in output_folder.iterdir()) == [
         "classify_and_export_forest_typology_2025.log",
@@ -272,6 +275,9 @@ def test_main_reports_each_selected_reference(
     assert "Selected year: 2025" in log_content
     assert "Layer count: 4" in log_content
     assert "Created VRT count: 2" in log_content
+    assert "Start time: " in log_content
+    assert "End time: " in log_content
+    assert "Elapsed time: " in log_content
     assert export_calls == [
         ("primary_forest", (1.0, 7.0), False),
         ("natural_regen_forest", (2.0,), False),
