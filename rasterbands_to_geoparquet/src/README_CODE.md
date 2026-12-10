@@ -101,7 +101,7 @@ together, or GeoPackage-only options with GeoParquet output.
 **process\_geopackage(input, output, process\_layer, ...)** does the work
 common to merge and smooth:
 
-1. Choose the layers: all of them, or **input\_layer**.
+1. Choose the layers: all of them except **skip\_layers**, or **input\_layer**.
 2. Refuse to replace existing output layers unless **overwrite** is set.
 3. Copy any existing output to a temporary GeoPackage beside it.
 4. Read each layer, call **process\_layer(frame)**, write the result to the
@@ -150,7 +150,8 @@ Configuration files, found relative to the module through **CONFIG\_FOLDER**:
   **GeoPackageProcessResult** or **PolygonizeResult**, rather than printing.
   The **main()** functions print them.
 - **Safe writes**: write to a temporary file in the destination folder, then
-  **os.replace()** it into place. Delete the temporary file on any error.
+  **os.replace()** it into place. Delete the temporary file on any error,
+  including Ctrl+C (**except BaseException**).
 - **Overwrite**: refuse to replace existing outputs unless **overwrite=True**.
 - **Logging**: GeoPackage tools log to **\<output-stem\>\_\<operation\>.log**
   beside the output. **main()** logs start time, end time and duration, and

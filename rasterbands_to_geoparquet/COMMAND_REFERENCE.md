@@ -192,6 +192,7 @@ and geometry.
 | **--class-field** | required | Field to merge by |
 | **--output-path** | file input: required. Folder input: **merged\_\<input-layer\>.gpkg** in the folder | Output GeoPackage |
 | **--input-layer** | all layers | Process one layer. Required for folder input |
+| **--skip-layers** | **other\_land** | Layers to leave out when processing all layers. Give **--skip-layers** with no names to process every layer. Ignored with **--input-layer** |
 | **--output-layer** | **\<input-layer\>\_merged** (file input), **\<input-layer\>** (folder input) | Output layer name, with **--input-layer** only |
 | **--simplify-tolerance** | **0** (off) | Coverage simplification in metres |
 | **--processing-crs** | **EPSG:2193** | Metric CRS for merging and simplifying |

@@ -342,3 +342,160 @@ def test_merger_rejects_invalid_target_crs(tmp_path: Path) -> None:
             class_field="class",
             target_crs="not-a-crs",
         ).merge()
+
+
+def _write_forest_layers(path: Path) -> None:
+    polygons = gpd.GeoDataFrame(
+        {"value": [1, 1]},
+        geometry=[box(0, 0, 1, 1), box(1, 0, 2, 1)],
+        crs="EPSG:2193",
+    )
+    for index, layer in enumerate(("primary_forest", "other_land")):
+        polygons.to_file(
+            path, layer=layer, driver="GPKG", mode="w" if index == 0 else "a"
+        )
+
+
+def test_merge_cli_skips_other_land_by_default(tmp_path: Path) -> None:
+    from src.vector.merge_polygons import main as merge_main
+
+    input_path = tmp_path / "input.gpkg"
+    output_path = tmp_path / "merged.gpkg"
+    _write_forest_layers(input_path)
+
+    exit_code = merge_main([
+        "--input-path", str(input_path),
+        "--class-field", "value",
+        "--output-path", str(output_path),
+    ])
+
+    assert exit_code == 0
+    assert gpd.list_layers(output_path)["name"].tolist() == ["primary_forest"]
+
+
+def test_merge_cli_empty_skip_layers_processes_every_layer(tmp_path: Path) -> None:
+    from src.vector.merge_polygons import main as merge_main
+
+    input_path = tmp_path / "input.gpkg"
+    output_path = tmp_path / "merged.gpkg"
+    _write_forest_layers(input_path)
+
+    exit_code = merge_main([
+        "--input-path", str(input_path),
+        "--class-field", "value",
+        "--output-path", str(output_path),
+        "--skip-layers",
+    ])
+
+    assert exit_code == 0
+    assert gpd.list_layers(output_path)["name"].tolist() == [
+        "primary_forest",
+        "other_land",
+    ]
+
+
+def test_merger_processes_explicit_input_layer_even_if_skipped(
+    tmp_path: Path,
+) -> None:
+    input_path = tmp_path / "input.gpkg"
+    _write_forest_layers(input_path)
+
+    result = GeoPackagePolygonMerger(
+        input_path=input_path,
+        output_path=tmp_path / "merged.gpkg",
+        class_field="value",
+        input_layer="other_land",
+        skip_layers=("other_land",),
+    ).merge()
+
+    assert [layer.input_layer for layer in result.layers] == ["other_land"]
+
+
+def test_process_geopackage_removes_temporary_file_on_interrupt(
+    tmp_path: Path,
+) -> None:
+    from src.vector.geopackage_processing import process_geopackage
+
+    input_path = tmp_path / "input.gpkg"
+    _write_forest_layers(input_path)
+
+    def interrupt(frame: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        process_geopackage(
+            input_path,
+            tmp_path / "out.gpkg",
+            interrupt,
+            selected_output_suffix="_x",
+        )
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["input.gpkg"]
+
+
+def _union_touching_with_tree_predicate(geometries):
+    """The previous implementation, kept to check the faster one against."""
+    import numpy as np
+    import shapely
+
+    if len(geometries) < 2:
+        return list(geometries)
+    left, right = shapely.STRtree(geometries).query(
+        geometries, predicate="intersects"
+    )
+    pairs = left < right
+    parent = np.arange(len(geometries))
+
+    def find(index):
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for a, b in zip(left[pairs], right[pairs]):
+        root_a, root_b = find(a), find(b)
+        if root_a != root_b:
+            parent[root_b] = root_a
+    roots = np.array([find(index) for index in range(len(geometries))])
+    return [
+        geometries[roots == root][0]
+        if (roots == root).sum() == 1
+        else shapely.union_all(geometries[roots == root])
+        for root in np.unique(roots)
+    ]
+
+
+def test_union_touching_matches_tree_predicate_grouping() -> None:
+    import numpy as np
+    import shapely
+
+    from src.vector.merge_polygons import _union_touching
+
+    geometries = np.array([
+        box(0, 0, 10, 10),        # shares an edge with the next box
+        box(10, 0, 20, 10),
+        box(20, 10, 30, 20),      # touches the previous box only at a corner
+        Polygon([(40, 0), (60, 0), (60, 5), (45, 5), (45, 20), (40, 20)]),
+        box(50, 10, 55, 15),      # inside the L's bounding box, not touching
+        box(55, 15, 70, 25),      # touches the box above at a corner
+        box(100, 100, 110, 110),  # isolated
+        box(0, 10, 10, 20),       # shares an edge with the first box
+    ], dtype=object)
+
+    def normalised(parts):
+        polygons = shapely.get_parts(np.array(parts, dtype=object))
+        return sorted(shapely.normalize(polygons).tolist(), key=lambda g: g.wkb)
+
+    expected = _union_touching_with_tree_predicate(geometries)
+    actual = _union_touching(geometries)
+
+    assert len(actual) == len(expected)
+    assert all(
+        a.equals(b) for a, b in zip(normalised(actual), normalised(expected))
+    )
+    # Corner-only touches end up as separate polygons after the explode step.
+    merged = merge_polygons(
+        gpd.GeoDataFrame({"value": [1] * len(geometries)}, geometry=geometries),
+        "value",
+    )
+    assert len(merged) == 6

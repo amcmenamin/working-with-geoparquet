@@ -30,6 +30,11 @@ from src.vector.geopackage_processing import (
 from src.vector.crs import metric_crs, simplify_polygons_metric
 
 
+# Layers not processed by default in all-layer mode. other_land is the largest
+# Forest Typology layer, slowest to merge, and not used downstream.
+DEFAULT_SKIP_LAYERS = ("other_land",)
+
+
 def merge_polygons(
     polygons: gpd.GeoDataFrame,
     class_field: str,
@@ -84,10 +89,14 @@ def _union_touching(geometries: np.ndarray) -> list[object]:
     """Union each group of intersecting geometries; keep the rest as-is."""
     if len(geometries) < 2:
         return list(geometries)
-    left, right = shapely.STRtree(geometries).query(
-        geometries, predicate="intersects"
-    )
-    pairs = left < right
+    # Find bounding-box candidates first, then test only those pairs. Passing
+    # predicate="intersects" to the tree query tests each pair twice (a-b and
+    # b-a) and prepares every geometry, which is slow for polygons with
+    # millions of vertices.
+    left, right = shapely.STRtree(geometries).query(geometries)
+    candidates = left < right
+    left, right = left[candidates], right[candidates]
+    pairs = shapely.intersects(geometries[left], geometries[right])
     parent = np.arange(len(geometries))
 
     def find(index: int) -> int:
@@ -240,7 +249,7 @@ def merge_folder_geopackages(
     try:
         write_layer(output, temporary_path, target_layer)
         os.replace(temporary_path, destination)
-    except Exception:
+    except BaseException:
         temporary_path.unlink(missing_ok=True)
         raise
 
@@ -281,6 +290,7 @@ class GeoPackagePolygonMerger:
     simplify_tolerance: float = 0.0
     processing_crs: str | int = "EPSG:2193"
     target_crs: str | int | None = None
+    skip_layers: tuple[str, ...] = ()
 
     def _process(self, polygons: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
         merged = merge_polygons(polygons, self.class_field)
@@ -320,6 +330,7 @@ class GeoPackagePolygonMerger:
             output_layer=self.output_layer,
             selected_output_suffix="_merged",
             overwrite=self.overwrite,
+            skip_layers=self.skip_layers,
         )
 
 
@@ -337,6 +348,17 @@ def _parser() -> argparse.ArgumentParser:
         help="Process only this layer; all layers are processed by default.",
     )
     parser.add_argument("--class-field", required=True)
+    parser.add_argument(
+        "--skip-layers",
+        nargs="*",
+        default=list(DEFAULT_SKIP_LAYERS),
+        metavar="LAYER",
+        help=(
+            "Layers not to process when all layers are processed (default: "
+            f"{' '.join(DEFAULT_SKIP_LAYERS)}). Pass --skip-layers with no "
+            "names to process every layer."
+        ),
+    )
     parser.add_argument(
         "--output-path",
         type=Path,
@@ -399,6 +421,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     logger.info("Start time: %s", start_time.isoformat(timespec="seconds"))
     print(f"Start time: {start_time.isoformat(timespec='seconds')}")
     logger.info("Input path: %s", args.input_path)
+    if not args.input_layer:
+        logger.info("Skip layers: %s", ", ".join(args.skip_layers) or "(none)")
     logger.info("Output GeoPackage: %s", Path(output_path).resolve())
     try:
         print(f"Processing GeoPackage path: {args.input_path}")
@@ -430,6 +454,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 simplify_tolerance=args.simplify_tolerance,
                 processing_crs=args.processing_crs,
                 target_crs=args.target_crs,
+                skip_layers=tuple(args.skip_layers),
             ).merge()
     except (FileNotFoundError, FileExistsError, NotADirectoryError, ValueError) as error:
         logger.error("%s", error)

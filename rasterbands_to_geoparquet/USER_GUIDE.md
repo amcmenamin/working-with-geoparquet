@@ -162,6 +162,11 @@ uv run merge-polygons `
   --simplify-tolerance 10
 ```
 
+The **other\_land** layer is skipped by default: it is the largest layer, by far
+the slowest to merge, and not used downstream. To include it, add
+**--skip-layers** with no names. To skip other layers too, list them, for example
+**--skip-layers other\_land crops\_agroforestry**.
+
 The output stays in the source UTM coordinate system, so reproject it in step 4.
 Alternatively, add **--target-crs EPSG:4167** to write the merged output
 directly in NZGD2000.

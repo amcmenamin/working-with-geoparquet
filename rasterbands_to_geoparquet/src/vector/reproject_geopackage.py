@@ -108,7 +108,7 @@ class GeoPackageReprojector:
                     )
                 )
             os.replace(temporary_path, destination)
-        except Exception:
+        except BaseException:
             temporary_path.unlink(missing_ok=True)
             raise
 

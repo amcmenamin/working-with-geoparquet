@@ -139,7 +139,7 @@ class GeoPackageClassNameAdder:
                     index=False,
                 )
             os.replace(temporary_path, source)
-        except Exception:
+        except BaseException:
             temporary_path.unlink(missing_ok=True)
             raise
 

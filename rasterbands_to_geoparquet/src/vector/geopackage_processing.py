@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -83,8 +83,13 @@ def process_geopackage(
     output_layer: str | None = None,
     selected_output_suffix: str,
     overwrite: bool = False,
+    skip_layers: Collection[str] = (),
 ) -> GeoPackageProcessResult:
-    """Process selected layers atomically and preserve unrelated output layers."""
+    """Process selected layers atomically and preserve unrelated output layers.
+
+    In all-layer mode, layers named in ``skip_layers`` are not processed or
+    written. An explicit ``input_layer`` is always processed.
+    """
     source = Path(input_path)
     destination = Path(output_path)
     if not source.is_file():
@@ -109,7 +114,16 @@ def process_geopackage(
     else:
         if not source_layers:
             raise ValueError(f"GeoPackage contains no layers: {source}")
-        layer_pairs = tuple((name, name) for name in source_layers)
+        skipped = [name for name in source_layers if name in skip_layers]
+        for name in skipped:
+            logger.info("Skipping layer: %s", name)
+        layer_pairs = tuple(
+            (name, name) for name in source_layers if name not in skip_layers
+        )
+        if not layer_pairs:
+            raise ValueError(
+                f"Every layer in {source} is skipped: {', '.join(skipped)}"
+            )
 
     destination_layers = (
         gpd.list_layers(destination)["name"].tolist()
@@ -155,7 +169,7 @@ def process_geopackage(
                 )
             )
         os.replace(temporary_path, destination)
-    except Exception:
+    except BaseException:
         temporary_path.unlink(missing_ok=True)
         raise
 
