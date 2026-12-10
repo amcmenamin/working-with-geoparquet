@@ -4,18 +4,18 @@ Useful SQL statements for exploring what these tools produce. Run them in the
 DuckDB CLI or any DuckDB client. The tools make two different kinds of
 catalog (see [Two Kinds Of Catalog](README.md#two-kinds-of-catalog)):
 
-- **STAC GeoParquet catalog**: a `.parquet` file from `src.run_create_stac`.
-  Query it by path, for example `FROM 'nz_imagery_rgbnir.parquet'`, from any
+- **STAC GeoParquet catalog**: a **.parquet** file from **src.run\_create\_stac**.
+  Query it by path, for example **FROM 'nz\_imagery\_rgbnir.parquet'**, from any
   DuckDB session.
-- **DuckDB catalog**: a `.duckdb` database of views from
-  `src.run_extract_geoparquet`. Open it with `duckdb my_catalog.duckdb` (from
+- **DuckDB catalog**: a **.duckdb** database of views from
+  **src.run\_extract\_geoparquet**. Open it with **duckdb my\_catalog.duckdb** (from
   its own folder, if it uses relative paths) and query views by name, for
-  example `FROM nz_imagery_rgbnir`.
+  example **FROM nz\_imagery\_rgbnir**.
 
-The examples use `nz_imagery_rgbnir`: a STAC GeoParquet catalog
-(`nz_imagery_rgbnir.parquet`) added as a view to a DuckDB catalog with
-`--catalog-folder`. Without a DuckDB catalog, use
-`'nz_imagery_rgbnir.parquet'` in place of `nz_imagery_rgbnir`.
+The examples use **nz\_imagery\_rgbnir**: a STAC GeoParquet catalog
+(**nz\_imagery\_rgbnir.parquet**) added as a view to a DuckDB catalog with
+**--catalog-folder**. Without a DuckDB catalog, use
+**'nz\_imagery\_rgbnir.parquet'** in place of **nz\_imagery\_rgbnir**.
 
 ## Explore a STAC GeoParquet catalog
 
@@ -26,7 +26,7 @@ DESC nz_imagery_rgbnir;
 ```
 
 Preview some LINZ STAC properties. Column names that contain a colon, such as
-`linz:region`, must be in double quotes:
+**linz:region**, must be in double quotes:
 
 ```sql
 SELECT "linz:geospatial_category", "linz:region", "linz:slug", "linz:geographic_description"
@@ -55,7 +55,7 @@ WHERE contains("linz:slug", '2024');
 ### Query nested asset fields
 
 STAC assets are stored as nested structs. Use dot notation to reach a field,
-for example the `href` of the `visual` asset for tiles in map sheet `BQ35`:
+for example the **href** of the **visual** asset for tiles in map sheet **BQ35**:
 
 ```sql
 SELECT assets.visual.href
@@ -65,11 +65,11 @@ WHERE contains(assets.visual.href, 'BQ35');
 
 ### Find each layer's projection (EPSG code)
 
-STAC assets can record their CRS in the `proj:code` field of the
+STAC assets can record their CRS in the **proj:code** field of the
 [projection extension](https://github.com/stac-extensions/projection). The
 field name contains a colon, so quote it. This example uses
-`nz_topographic_data`, a STAC GeoParquet catalog of the LINZ topographic
-layers, whose data file is the `parquet` asset:
+**nz\_topographic\_data**, a STAC GeoParquet catalog of the LINZ topographic
+layers, whose data file is the **parquet** asset:
 
 ```sql
 SELECT title, assets.parquet."proj:code"
@@ -88,8 +88,8 @@ WHERE assets.parquet."proj:code" IS NOT NULL;
 └────────────────┴──────────────┘
 ```
 
-Count the layers in each projection, including those with no `proj:code`
-(shown as `NULL`):
+Count the layers in each projection, including those with no **proj:code**
+(shown as **NULL**):
 
 ```sql
 SELECT assets.parquet."proj:code" AS epsg, count(*) AS layers
@@ -98,8 +98,8 @@ GROUP BY ALL
 ORDER BY layers DESC;
 ```
 
-Asset names depend on the source: use `assets.visual` for LINZ imagery, for
-example. Run `DESC nz_topographic_data;` to see them.
+Asset names depend on the source: use **assets.visual** for LINZ imagery, for
+example. Run **DESC nz\_topographic\_data;** to see them.
 
 ### List distinct values
 
@@ -112,7 +112,7 @@ GROUP BY "linz:geographic_description";
 ## Create a view over many Parquet files
 
 A view reads the files each time it is queried, so nothing is copied into the
-database. `filename = true` adds a `filename` column showing which file each
+database. **filename = true** adds a **filename** column showing which file each
 row came from:
 
 ```sql
@@ -132,7 +132,7 @@ All tables and views in every attached database:
 SHOW ALL TABLES;
 ```
 
-Views in the `main` schema, from the standard `information_schema`:
+Views in the **main** schema, from the standard **information\_schema**:
 
 ```sql
 SELECT table_schema, table_name
@@ -141,14 +141,14 @@ WHERE table_schema = 'main'
 ORDER BY table_name;
 ```
 
-All columns of `information_schema.views`:
+All columns of **information\_schema.views**:
 
 ```sql
 SELECT *
 FROM information_schema.views;
 ```
 
-The same information from DuckDB's own `duckdb_views()` function:
+The same information from DuckDB's own **duckdb\_views()** function:
 
 ```sql
 SELECT schema_name, view_name
@@ -170,8 +170,8 @@ FROM duckdb_views();
 ## Inspect GeoParquet metadata
 
 A GeoParquet file stores its geometry column, encoding, geometry types, bbox
-and CRS as JSON under the `geo` key of the Parquet file metadata.
-`parquet_kv_metadata()` returns keys and values as `BLOB`; `decode()` turns
+and CRS as JSON under the **geo** key of the Parquet file metadata.
+**parquet\_kv\_metadata()** returns keys and values as **BLOB**; **decode()** turns
 the value into text.
 
 Show the metadata:
@@ -207,24 +207,24 @@ TO 'airport_geo.txt'
 (HEADER false, QUOTE '', ESCAPE '');
 ```
 
-`COPY` writes a `.txt` file as CSV. These options make it write the text
+**COPY** writes a **.txt** file as CSV. These options make it write the text
 exactly as it is. Without them the file starts with a header row (the whole
 SQL expression), and the JSON is put in quotes with every quote inside it
-doubled. The file content is valid JSON, so you can name it `.json`, but keep
-`FORMAT csv` in the options: a `.json` name on its own makes `COPY` write
-JSON format, which rejects `HEADER`.
+doubled. The file content is valid JSON, so you can name it **.json**, but keep
+**FORMAT csv** in the options: a **.json** name on its own makes **COPY** write
+JSON format, which rejects **HEADER**.
 
-`CAST(value AS VARCHAR)` does not work in place of `decode(value)`: it shows
-each `"` as `\x22`, so the result is not valid JSON.
+**CAST(value AS VARCHAR)** does not work in place of **decode(value)**: it shows
+each **"** as **\\x22**, so the result is not valid JSON.
 
 ## Run queries from the command line
 
-`duckdb` can run a query and exit without opening the interactive shell. Pass
-the database file (optional) and the SQL with `-c`.
+**duckdb** can run a query and exit without opening the interactive shell. Pass
+the database file (optional) and the SQL with **-c**.
 
 ### Print or redirect the result
 
-Add an output format flag such as `-csv`, `-json` or `-markdown`, then redirect
+Add an output format flag such as **-csv**, **-json** or **-markdown**, then redirect
 the output to a file:
 
 ```bash
@@ -238,19 +238,19 @@ in-memory database:
 duckdb -json -c "SELECT * FROM 'imagery_2024.parquet' LIMIT 100;" > result.json
 ```
 
-Column names such as `"linz:region"` need double quotes inside a
+Column names such as **"linz:region"** need double quotes inside a
 double-quoted command, which each shell escapes differently. Put longer
-queries in a `.sql` file and run `duckdb my_catalog.duckdb -f query.sql`
+queries in a **.sql** file and run **duckdb my\_catalog.duckdb -f query.sql**
 instead.
 
-Leave out `> result.csv` to print the result in the terminal.
+Leave out **\> result.csv** to print the result in the terminal.
 
-> **Windows PowerShell 5.1:** `>` writes UTF-16 files, which many tools cannot
-> read. Use `| Out-File -Encoding utf8 result.csv` instead, or use `COPY` (below).
+> **Windows PowerShell 5.1:** **\>** writes UTF-16 files, which many tools cannot
+> read. Use **| Out-File -Encoding utf8 result.csv** instead, or use **COPY** (below).
 
-### Write a file with `COPY ... TO`
+### Write a file with **COPY ... TO**
 
-`COPY` writes the file itself, so the result does not pass through the
+**COPY** writes the file itself, so the result does not pass through the
 terminal. Use it for large results and for Parquet output:
 
 ```bash
@@ -266,25 +266,25 @@ duckdb my_catalog.duckdb -c "COPY (SELECT * FROM nz_imagery_rgbnir) TO 'result.j
 
 Notes:
 
-- `-json` prints a single JSON array; `COPY ... (FORMAT json)` writes one
-  object per line. Add `ARRAY true` to the `COPY` options for a single array.
+- **-json** prints a single JSON array; **COPY ... (FORMAT json)** writes one
+  object per line. Add **ARRAY true** to the **COPY** options for a single array.
 - CSV cannot hold nested STAC fields or geometry well. Select the fields you
-  need, for example `assets.visual.href`, and convert geometry to text with
-  `ST_AsText(geometry)` (needs `LOAD spatial;`).
+  need, for example **assets.visual.href**, and convert geometry to text with
+  **ST\_AsText(geometry)** (needs **LOAD spatial;**).
 
 ### Save output from the interactive shell
 
 Inside an interactive session, two dot commands control where results go and
 how they look:
 
-- **`.mode FORMAT`** sets how the shell formats query results. The default,
-  `duckbox`, draws a table sized to fit the terminal and hides rows and
-  columns that do not fit. Other modes include `csv`, `json`, `markdown`,
-  `line` (one value per line) and `list` (values separated by `|`). The mode
+- ****.mode FORMAT**** sets how the shell formats query results. The default,
+  **duckbox**, draws a table sized to fit the terminal and hides rows and
+  columns that do not fit. Other modes include **csv**, **json**, **markdown**,
+  **line** (one value per line) and **list** (values separated by **|**). The mode
   stays in effect until you change it.
-- **`.once FILE`** writes the output of the next query only to `FILE`, not to
+- ****.once FILE**** writes the output of the next query only to **FILE**, not to
   the screen. Later queries print to the terminal again. To send every
-  following query to a file, use `.output FILE`, then `.output` on its own to
+  following query to a file, use **.output FILE**, then **.output** on its own to
   return to the terminal.
 
 Use them together to save one result as CSV:
@@ -298,20 +298,20 @@ SELECT * FROM nz_imagery_rgbnir;
 
 The last line sets the display back to the default table.
 
-`COPY ... TO` also works inside the shell.
+**COPY ... TO** also works inside the shell.
 
 ## DuckDB CLI dot commands
 
 These are commands for the DuckDB command-line shell, not SQL. Type them at
-the `D` prompt without a trailing semicolon.
+the **D** prompt without a trailing semicolon.
 
 | Command | What it does |
 | --- | --- |
-| `.help` | List all dot commands |
-| `.schema` | Show the `CREATE` statements for every table and view |
-| `.last` | Show the full result of the last query, when `SELECT *` did not show every column or row |
-| `.mode line` | Show one value per line, which helps with wide rows |
-| `.mode csv` | Show results as CSV (also `json`, `markdown`, `duckbox` for the default) |
-| `.once FILE` | Send the next query's output to `FILE` |
-| `.output FILE` | Send all following output to `FILE`; `.output` on its own goes back to the terminal |
-| `.quit` | Exit the shell |
+| **.help** | List all dot commands |
+| **.schema** | Show the **CREATE** statements for every table and view |
+| **.last** | Show the full result of the last query, when **SELECT \*** did not show every column or row |
+| **.mode line** | Show one value per line, which helps with wide rows |
+| **.mode csv** | Show results as CSV (also **json**, **markdown**, **duckbox** for the default) |
+| **.once FILE** | Send the next query's output to **FILE** |
+| **.output FILE** | Send all following output to **FILE**; **.output** on its own goes back to the terminal |
+| **.quit** | Exit the shell |

@@ -477,3 +477,75 @@ def test_split_geometry_files_use_the_layer_geoparquet_version(
 def test_unknown_geoparquet_version_is_rejected() -> None:
 	with pytest.raises(ValueError, match="geoparquet_version"):
 		GeoParquetLayer("", "points", geoparquet_version="1.2")
+
+
+@pytest.mark.parametrize(
+	("value", "expected"),
+	[
+		('"forty:cell"=59G', ("forty:cell", "59G")),
+		("forty:cell=59G", ("forty:cell", "59G")),
+		('"linz:region" = auckland', ("linz:region", "auckland")),
+		('"a=b"=1', ("a=b", 1)),
+		("year=2025", ("year", 2025)),
+	],
+)
+def test_parse_query_accepts_quoted_and_colon_column_names(
+	value: str,
+	expected: tuple[str, object],
+) -> None:
+	assert run_extract.parse_query(value) == expected
+
+
+@pytest.mark.parametrize("value", ['"forty:cell=59G', '"forty:cell" 59G', '""=1'])
+def test_parse_query_rejects_malformed_quoted_names(value: str) -> None:
+	with pytest.raises(argparse.ArgumentTypeError):
+		run_extract.parse_query(value)
+
+
+def test_query_quotes_column_names_that_need_it() -> None:
+	layer = GeoParquetLayer(
+		"",
+		"items",
+		parquet_url="items.parquet",
+		query=(("forty:cell", "59G"), ("year", 2025), ('x" OR 1=1 --', None)),
+	)
+
+	select_query = layer.build_select_query(None)
+
+	assert select_query.endswith(
+		' WHERE "forty:cell" = \'59G\' AND year = 2025 '
+		'AND "x"" OR 1=1 --" IS NULL'
+	)
+
+
+def test_query_filters_on_a_column_name_with_a_colon(tmp_path: Path) -> None:
+	path = tmp_path / "items.parquet"
+	with duckdb.connect() as connection:
+		connection.execute(
+			"""
+			COPY (
+				SELECT * FROM (VALUES ('59G', 1), ('58G', 2), ('59G', 3))
+				AS rows("forty:cell", id)
+			) TO ? (FORMAT PARQUET)
+			""",
+			[str(path)],
+		)
+	layer = GeoParquetLayer(
+		"",
+		"items",
+		parquet_url=str(path),
+		query=(run_extract.parse_query("forty:cell=59G"),),
+	)
+
+	with duckdb.connect() as connection:
+		rows = connection.execute(
+			f"SELECT id FROM ({layer.build_select_query(None)}) ORDER BY id"
+		).fetchall()
+
+	assert rows == [(1,), (3,)]
+
+
+@pytest.mark.parametrize("field", ["", "  ", "bad\nname"])
+def test_query_field_must_be_a_column_name(field: str) -> None:
+	with pytest.raises(ValueError, match="query field must be a column name"):
+		GeoParquetLayer("", "items", parquet_url="items.parquet", query=((field, 1),))

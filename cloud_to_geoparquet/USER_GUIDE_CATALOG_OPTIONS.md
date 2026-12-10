@@ -2,13 +2,13 @@
 
 ## Purpose
 
-This guide covers the **DuckDB catalog** made by `src.run_extract_geoparquet`:
-a `.duckdb` database with one view per GeoParquet dataset, plus metadata
+This guide covers the **DuckDB catalog** made by **src.run\_extract\_geoparquet**:
+a **.duckdb** database with one view per GeoParquet dataset, plus metadata
 tables. It makes GeoParquet datasets discoverable and queryable through DuckDB
 without requiring users to manage individual file paths.
 
-It is not the **STAC GeoParquet catalog** made by `src.run_create_stac`,
-which is a single `.parquet` file indexing STAC Collections or Items; see
+It is not the **STAC GeoParquet catalog** made by **src.run\_create\_stac**,
+which is a single **.parquet** file indexing STAC Collections or Items; see
 [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md) and
 [Two Kinds Of Catalog](README.md#two-kinds-of-catalog). In this guide,
 "catalog" always means the DuckDB catalog.
@@ -26,8 +26,8 @@ Parquet-backed views.
 
 ## Option 1: Export And Create A DuckDB Catalog
 
-Use `--create-catalog` when the application should download filtered
-GeoParquet files and register them in `catalog.duckdb`.
+Use **--create-catalog** when the application should download filtered
+GeoParquet files and register them in **catalog.duckdb**.
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -46,10 +46,10 @@ C:\Data\exports\hamilton_urban_area\nztopo\
 └── catalog.duckdb
 ```
 
-`--bbox-name` adds the lowercase `hamilton_urban_area` subfolder. Without it
-the files are written directly under `C:\Data\exports\nztopo\`.
+**--bbox-name** adds the lowercase **hamilton\_urban\_area** subfolder. Without it
+the files are written directly under **C:\\Data\\exports\\nztopo\\**.
 
-To rerun the same export, add `--overwrite`; existing GeoParquet files are
+To rerun the same export, add **--overwrite**; existing GeoParquet files are
 otherwise protected and the run stops with an error.
 
 ### Characteristics
@@ -59,7 +59,7 @@ otherwise protected and the run stops with an error.
 - Works offline after the export completes.
 - Records dataset, download, and extent metadata.
 - Replaces matching view definitions when rerun.
-- Can catalog files created by `--split-geometry-types`.
+- Can catalog files created by **--split-geometry-types**.
 
 ### Best For
 
@@ -72,7 +72,7 @@ otherwise protected and the run stops with an error.
 
 ## Option 2: DuckDB Catalog Of Remote Views (No Downloads)
 
-Use `--catalog-only` when DuckDB should query the configured HTTP or S3
+Use **--catalog-only** when DuckDB should query the configured HTTP or S3
 GeoParquet source directly.
 
 ```powershell
@@ -90,9 +90,9 @@ C:\Data\remote-catalog\hamilton_urban_area\nztopo\
 └── catalog.duckdb
 ```
 
-`--bbox-name` is optional. Without `--bbox-name`, `--extent` or
-`--extent-geopackage`, each view selects all rows from its remote source and
-the catalog is written directly under `--export-folder`:
+**--bbox-name** is optional. Without **--bbox-name**, **--extent** or
+**--extent-geopackage**, each view selects all rows from its remote source and
+the catalog is written directly under **--export-folder**:
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -107,16 +107,16 @@ C:\Data\remote-catalog
 ```
 
 Rerunning the command replaces the matching view definitions; no
-`--overwrite` is needed.
+**--overwrite** is needed.
 
 ### Characteristics
 
 - Does not create local GeoParquet files.
-- Views retain spatial and `--query` filters; without a spatial option, all rows
+- Views retain spatial and **--query** filters; without a spatial option, all rows
   are selected.
 - Requires network access when views are queried.
 - Records remote dataset and extent metadata.
-- Does not add `downloads` records.
+- Does not add **downloads** records.
 - Cannot be combined with geometry-type splitting.
 
 ### Best For
@@ -144,7 +144,7 @@ SELECT * FROM airport;
 
 ## Option 3: DuckDB Catalog Of An Existing Local Folder
 
-Use `--catalog-folder` when GeoParquet files already exist locally.
+Use **--catalog-folder** when GeoParquet files already exist locally.
 
 ```powershell
 uv run python -m src.run_extract_geoparquet `
@@ -164,26 +164,26 @@ C:\Data\exports
 
 ### Characteristics
 
-- Scans top-level files with the lowercase `.parquet` suffix.
+- Scans top-level files with the lowercase **.parquet** suffix.
 - Uses each file stem as its view name.
 - Reads extents from GeoParquet metadata.
 - Falls back to calculating the geometry extent when required.
 - Views store relative file paths (the file name only), so the folder can be
   moved or copied as a whole. Open the catalog from its own folder: DuckDB
   resolves relative paths against the folder it was started from. The
-  `datasets` table still records absolute paths.
-- Does not add `downloads` records.
+  **datasets** table still records absolute paths.
+- Does not add **downloads** records.
 - Refreshes existing matching views.
-- Does not automatically remove views for deleted files. Add `--overwrite` to
-  delete `catalog.duckdb` and rebuild it from the files currently in the
+- Does not automatically remove views for deleted files. Add **--overwrite** to
+  delete **catalog.duckdb** and rebuild it from the files currently in the
   folder.
-- Add `--catalog-name NAME` to use a different file name, for example
-  `--catalog-name nz_topographic_data.duckdb`. This also works with
-  `--create-catalog` and `--catalog-only`.
+- Add **--catalog-name NAME** to use a different file name, for example
+  **--catalog-name nz\_topographic\_data.duckdb**. This also works with
+  **--create-catalog** and **--catalog-only**.
 
 ### Example: Add STAC GeoParquet Catalogs To A DuckDB Catalog
 
-A STAC GeoParquet catalog made by `src.run_create_stac` is an ordinary
+A STAC GeoParquet catalog made by **src.run\_create\_stac** is an ordinary
 GeoParquet file, so a folder of them can be added to a DuckDB catalog the same
 way (see [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md)):
 
@@ -192,11 +192,11 @@ uv run python -m src.run_extract_geoparquet `
   --catalog-folder stac_examples
 ```
 
-This creates the DuckDB catalog `stac_examples\catalog.duckdb`. Each STAC
-GeoParquet file, such as `topo_stac_catalog.parquet`, becomes a view such as
-`topo_stac_catalog`, with one row per STAC Collection or Item. The views
+This creates the DuckDB catalog **stac\_examples\\catalog.duckdb**. Each STAC
+GeoParquet file, such as **topo\_stac\_catalog.parquet**, becomes a view such as
+**topo\_stac\_catalog**, with one row per STAC Collection or Item. The views
 query the STAC metadata index; they do not contain the layers' feature data.
-To export those layers, use `src.run_extract_stac_geoparquet` (see
+To export those layers, use **src.run\_extract\_stac\_geoparquet** (see
 [USER_GUIDE.md](USER_GUIDE.md#extract-layers-from-a-stac-geoparquet-catalog)).
 
 ### Best For
@@ -209,7 +209,7 @@ To export those layers, use `src.run_extract_stac_geoparquet` (see
 
 ## Option 4: Physical DuckDB Tables
 
-Use `--export-format duckdb` when data should be copied into DuckDB rather than
+Use **--export-format duckdb** when data should be copied into DuckDB rather than
 referenced through views.
 
 ```powershell
@@ -234,10 +234,10 @@ uv run python -m src.run_extract_geoparquet `
 
 | Option | Local Parquet | Data In DuckDB | Network To Query | Metadata |
 |---|---:|---:|---:|---|
-| `--create-catalog` | Yes | Views | No | Datasets, downloads, extents |
-| `--catalog-only` | No | Remote views | Yes | Datasets and extents |
-| `--catalog-folder` | Already exists | Local views | No | Datasets and extents |
-| `--export-format duckdb` | No | Physical tables | No | No catalog metadata tables |
+| **--create-catalog** | Yes | Views | No | Datasets, downloads, extents |
+| **--catalog-only** | No | Remote views | Yes | Datasets and extents |
+| **--catalog-folder** | Already exists | Local views | No | Datasets and extents |
+| **--export-format duckdb** | No | Physical tables | No | No catalog metadata tables |
 
 ---
 
@@ -253,7 +253,7 @@ catalog.duckdb              (or the --catalog-name file)
 └── road_line               (view)
 ```
 
-### `datasets`
+### **datasets**
 
 One current record per view:
 
@@ -261,10 +261,10 @@ One current record per view:
 - Layer name
 - Original source URL
 - Local or remote Parquet path
-- Source kind: `local` or `remote`
+- Source kind: **local** or **remote**
 - Created and updated timestamps
 
-### `downloads`
+### **downloads**
 
 Append-only history for files exported by the application:
 
@@ -274,10 +274,10 @@ Append-only history for files exported by the application:
 - File size
 - Row count
 
-Existing files registered with `--catalog-folder` and remote views created with
-`--catalog-only` do not create download records.
+Existing files registered with **--catalog-folder** and remote views created with
+**--catalog-only** do not create download records.
 
-### `extents`
+### **extents**
 
 One or more spatial extents per view:
 
@@ -286,10 +286,10 @@ One or more spatial extents per view:
 - Extent name
 - West, south, east, and north coordinates
 
-Configured names such as `NZ_MAINLAND` and `HAMILTON_URBAN_AREA` are retained.
-Direct coordinate inputs use `EXPLICIT_EXTENT`. GeoPackage features use
-`<layer>_<index>`, for example `study_areas_1`. Views with no spatial filter
-record one `ALL` extent of `-180,-90,180,90`.
+Configured names such as **NZ\_MAINLAND** and **HAMILTON\_URBAN\_AREA** are retained.
+Direct coordinate inputs use **EXPLICIT\_EXTENT**. GeoPackage features use
+**\<layer\>\_\<index\>**, for example **study\_areas\_1**. Views with no spatial filter
+record one **ALL** extent of **-180,-90,180,90**.
 
 ---
 
@@ -346,24 +346,24 @@ LIMIT 10;
 
 ## Decision Guide
 
-Choose `--create-catalog` when:
+Choose **--create-catalog** when:
 
 - Local files are required.
 - The same data will be queried repeatedly.
 - The dataset folder must work offline.
 
-Choose `--catalog-only` when:
+Choose **--catalog-only** when:
 
 - Avoiding downloads is the priority.
 - Network access is available.
 - A lightweight filtered catalog is sufficient.
 
-Choose `--catalog-folder` when:
+Choose **--catalog-folder** when:
 
 - GeoParquet files already exist.
 - A DuckDB catalog needs to be added without recreating data.
 
-Choose `--export-format duckdb` when:
+Choose **--export-format duckdb** when:
 
 - Physical DuckDB tables are preferred.
 - Separate GeoParquet files are unnecessary.

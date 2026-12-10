@@ -92,10 +92,30 @@ def parse_extent(value: str) -> tuple[float, float, float, float]:
 
 
 def parse_query(value: str) -> tuple[str, object]:
-	"""Parse a ``field=value`` filter for the DuckDB query."""
-	field, separator, raw_value = value.partition("=")
-	field = field.strip()
-	if not separator or not field or not raw_value.strip():
+	"""Parse a ``field=value`` filter for the DuckDB query.
+
+	The field may be wrapped in double quotes, as in ``"forty:cell"=59G``,
+	for column names that contain characters such as ``:``. The quotes are
+	removed; the column is quoted again when the SQL is built. Unquoted names
+	such as ``forty:cell=59G`` are accepted too, because some shells
+	(Windows PowerShell 5.1) strip embedded double quotes.
+	"""
+	text = value.strip()
+	if text.startswith('"'):
+		closing = text.find('"', 1)
+		if closing == -1:
+			raise argparse.ArgumentTypeError(
+				'query field has no closing double quote: use "field"=value'
+			)
+		field = text[1:closing]
+		remainder = text[closing + 1 :].lstrip()
+		separator, raw_value = remainder[:1], remainder[1:]
+		if separator != "=":
+			raise argparse.ArgumentTypeError("query must use field=value")
+	else:
+		field, separator, raw_value = text.partition("=")
+		field = field.strip()
+	if not separator or not field.strip() or not raw_value.strip():
 		raise argparse.ArgumentTypeError("query must use field=value")
 	try:
 		parsed_value = ast.literal_eval(raw_value.strip())
@@ -257,7 +277,11 @@ def parse_arguments() -> argparse.Namespace:
 		type=parse_query,
 		action="append",
 		metavar="FIELD=VALUE",
-		help="Filter rows with a field=value condition; may be repeated.",
+		help=(
+			"Filter rows with a field=value condition; may be repeated. Column "
+			'names with characters such as ":" are accepted as is or in double '
+			'quotes, for example forty:cell=59G or "linz:region"=auckland.'
+		),
 	)
 	bbox_group = parser.add_mutually_exclusive_group()
 	bbox_group.add_argument(

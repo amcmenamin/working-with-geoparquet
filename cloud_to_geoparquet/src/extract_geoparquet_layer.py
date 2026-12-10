@@ -129,6 +129,17 @@ def _quote_identifier(name: str) -> str:
 	return '"' + name.replace('"', '""') + '"'
 
 
+def _query_column(field: str) -> str:
+	"""Return a query field as SQL: bare when simple, otherwise quoted.
+
+	Column names such as ``forty:cell`` or ``linz:region`` contain characters
+	that are only valid inside a quoted identifier.
+	"""
+	if QUERY_FIELD_PATTERN.fullmatch(field):
+		return field
+	return _quote_identifier(field)
+
+
 def _is_geographic_crs(column: dict[str, object]) -> bool:
 	"""Return whether GeoParquet column metadata declares a geographic CRS.
 
@@ -427,8 +438,12 @@ class GeoParquetLayer:
 		self.geoparquet_version = geoparquet_version
 		self.written_antimeridian_bbox: tuple[float, float, float, float] | None = None
 		for field, _ in query:
-			if not QUERY_FIELD_PATTERN.fullmatch(field):
-				raise ValueError(f"query field must be a simple identifier: {field!r}")
+			if (
+				not isinstance(field, str)
+				or not field.strip()
+				or any(ord(character) < 32 for character in field)
+			):
+				raise ValueError(f"query field must be a column name: {field!r}")
 		self.query = query
 		self.bbox = bbox
 		self.export_folder = Path(export_folder)
@@ -634,10 +649,11 @@ class GeoParquetLayer:
 			select_query += "WHERE (" + " OR ".join(conditions) + ")"
 		for index, (field, value) in enumerate(self.query):
 			joiner = " AND" if conditions or index else " WHERE"
+			column = _query_column(field)
 			if value is None:
-				select_query += f"{joiner} {field} IS NULL"
+				select_query += f"{joiner} {column} IS NULL"
 			else:
-				select_query += f"{joiner} {field} = {_sql_literal(value)}"
+				select_query += f"{joiner} {column} = {_sql_literal(value)}"
 		return select_query
 
 	def _export_select_query(self, select_query: str) -> tuple[Path, str]:
