@@ -7,11 +7,11 @@ This code has been built around examining the Forest Typology (ForTy) datasets o
 # Raster Bands to GeoParquet
 
 Convert every cell in a local or cloud-hosted TIFF into a polygon row. Each
-raster band is written as a separate `band_N` column, and the raster CRS is
+raster band is written as a separate **band\_N** column, and the raster CRS is
 preserved in the GeoParquet output.
 
-The `RasterToParquet` conversion class is in `src/raster_to_parquet.py`, and
-command-line handling is in `src/raster_to_parquet_cli.py`.
+The **RasterToParquet** conversion class is in **src/raster\_to\_parquet.py**, and
+command-line handling is in **src/raster\_to\_parquet\_cli.py**.
 
 ## Install
 
@@ -74,7 +74,7 @@ uv run rasterbands-to-geoparquet \
 
 ## Local or direct URL input
 
-Use `--input-path` to bypass path composition:
+Use **--input-path** to bypass path composition:
 
 ```powershell
 uv run rasterbands-to-geoparquet `
@@ -83,21 +83,21 @@ uv run rasterbands-to-geoparquet `
 ```
 
 The converter works in row batches rather than constructing the whole raster
-in memory. `--row-group-size` controls the target number of rows per batch and
-Parquet row group; its default is `100000`. All cells are retained, including
+in memory. **--row-group-size** controls the target number of rows per batch and
+Parquet row group; its default is **100000**. All cells are retained, including
 cells whose values equal a band's nodata value.
 
-Source Cooperative catalogue URLs using `source.coop` are automatically changed
-to the equivalent `data.source.coop` download endpoint. The example TIFF has 7
+Source Cooperative catalogue URLs using **source.coop** are automatically changed
+to the equivalent **data.source.coop** download endpoint. The example TIFF has 7
 bands and 11,695,104 cells, so its output contains that many polygon rows.
 
 ## Split a raster into individual bands
 
-`raster-to-bands` reads the raster in windows and writes one single-band
-GeoTIFF per source band. For example, `raster_60G_20_16_3.tif` produces files
-named `raster_60G_20_16_3_band_1.tif`, `raster_60G_20_16_3_band_2.tif`, and so
-on. The `RasterToBands` class is in `src/raster_to_bands.py`, and its
-command-line handling is in `src/raster_to_bands_cli.py`.
+**raster-to-bands** reads the raster in windows and writes one single-band
+GeoTIFF per source band. For example, **raster\_60G\_20\_16\_3.tif** produces files
+named **raster\_60G\_20\_16\_3\_band\_1.tif**, **raster\_60G\_20\_16\_3\_band\_2.tif**, and so
+on. The **RasterToBands** class is in **src/raster\_to\_bands.py**, and its
+command-line handling is in **src/raster\_to\_bands\_cli.py**.
 
 Use the default cloud raster from Windows Command Prompt:
 
@@ -127,22 +127,22 @@ uv run raster-to-bands \
   --output-folder exports/bands
 ```
 
-Existing output files are protected by default. Pass `--overwrite` to replace
+Existing output files are protected by default. Pass **--overwrite** to replace
 them.
 
 ## Create a VRT for a multi-band TIFF
 
-The `src/create_single_tiff_vrt.py` utility creates a local VRT from one
+The **src/create\_single\_tiff\_vrt.py** utility creates a local VRT from one
 local or HTTP(S) TIFF. The VRT keeps every source band as an individual VRT
 band. For a local TIFF, the default output uses the same path and filename
-with a `.vrt` extension.
+with a **.vrt** extension.
 
 ```cmd
 uv run python src\create_single_tiff_vrt.py C:\data\source.tiff
 ```
 
-This creates `C:\data\source.vrt`. Existing output files are protected by
-default; pass `--overwrite` to replace one.
+This creates **C:\\data\\source.vrt**. Existing output files are protected by
+default; pass **--overwrite** to replace one.
 
 For an HTTP(S) TIFF, provide the local output path explicitly:
 
@@ -154,9 +154,9 @@ uv run python src\create_single_tiff_vrt.py ^
 
 ## Polygonise equal-value regions
 
-`raster-polygonize` reads one band at a time and merges connected cells that
-have the same value. It writes one GeoParquet file per band with `band`,
-`value`, and `geometry` columns. By default, cells must share an edge to be
+**raster-polygonize** reads one band at a time and merges connected cells that
+have the same value. It writes one GeoParquet file per band with **band**,
+**value**, and **geometry** columns. By default, cells must share an edge to be
 merged (4-neighbour connectivity), and nodata regions are excluded.
 
 Polygonise the default cloud raster from Windows Command Prompt:
@@ -181,7 +181,7 @@ uv run raster-polygonize ^
 
 ## Merge polygons into classes
 
-`merge-polygons` processes every layer in the input GeoPackage by default. In
+**merge-polygons** processes every layer in the input GeoPackage by default. In
 each layer, it dissolves edge-connected polygons with the same class field.
 Disconnected polygons and polygons that touch only at a point remain separate
 features. Output layer names match the input names:
@@ -193,18 +193,18 @@ uv run merge-polygons ^
   --output-path C:\data\merged.gpkg
 ```
 
-Existing GeoPackages are reused; `--overwrite` is required only to replace a
+Existing GeoPackages are reused; **--overwrite** is required only to replace a
 matching output layer.
 Unrelated layers in an existing output GeoPackage are preserved. All changes
 are written to a temporary GeoPackage first, so the output is replaced only
-after every selected layer succeeds. Use `--input-layer` and `--output-layer`
+after every selected layer succeeds. Use **--input-layer** and **--output-layer**
 when only one layer should be processed.
-A `<output-stem>_merge_polygons.log` file is written alongside the output
+A **\<output-stem\>\_merge\_polygons.log** file is written alongside the output
 GeoPackage.
 
 To combine the same layer from multiple GeoPackages in one folder, pass the
-folder as `--input-path` and provide `--input-layer`. GeoPackages without that
-layer are skipped. The default output is `merged_<input-layer>.gpkg` in the
+folder as **--input-path** and provide **--input-layer**. GeoPackages without that
+layer are skipped. The default output is **merged\_\<input-layer\>.gpkg** in the
 same folder:
 
 ```cmd
@@ -214,15 +214,15 @@ uv run merge-polygons ^
   --class-field typology
 ```
 
-Use `--output-path` to choose another output filename. The output GeoPackage
+Use **--output-path** to choose another output filename. The output GeoPackage
 is excluded from folder discovery. Each matching layer is transformed to the
-metric `--processing-crs` (default `EPSG:2193`) as it is read, so GeoPackages
+metric **--processing-crs** (default **EPSG:2193**) as it is read, so GeoPackages
 in different UTM zones can be combined. Merging and simplification happen in
-metres, and only the final result is transformed to `--target-crs` (default
-`EPSG:4167`).
+metres, and only the final result is transformed to **--target-crs** (default
+**EPSG:4167**).
 
 Pixel-edge polygons carry a vertex at every staircase corner. Pass
-`--simplify-tolerance` (metres) to coverage-simplify the merged polygons;
+**--simplify-tolerance** (metres) to coverage-simplify the merged polygons;
 shared class boundaries move together, so no gaps or overlaps are introduced.
 Start with the raster pixel size: tolerances below it have no effect. For 10 m
 pixels, 10 m removed about 60% of vertices and 20 m about 85% in testing.
@@ -237,12 +237,12 @@ uv run merge-polygons ^
   --simplify-tolerance 10
 ```
 
-Use `smooth-polygons` separately to simplify coverage and apply Chaikin
+Use **smooth-polygons** separately to simplify coverage and apply Chaikin
 corner-cutting after the merge. Each layer is temporarily transformed to
-`EPSG:2193`, so `--tolerance` is measured in metres, then transformed back to
-its original CRS before it is saved. Use `--processing-crs` to select another
+**EPSG:2193**, so **--tolerance** is measured in metres, then transformed back to
+its original CRS before it is saved. Use **--processing-crs** to select another
 temporary CRS. One smoothing iteration is used by default; change it with
-`--smoothing-iterations`. Each iteration increases the vertex count, and
+**--smoothing-iterations**. Each iteration increases the vertex count, and
 smoothing classes independently can introduce small gaps or overlaps between
 adjacent classes.
 
@@ -263,7 +263,7 @@ uv run smooth-polygons ^
   --smoothing-iterations 2
 ```
 
-Forest typology example, run from the `src` folder:
+Forest typology example, run from the **src** folder:
 
 ```cmd
 uv run python merge_polygons.py --input-path C:\Data\forests\forest-typology-2025\bands\raster_59H_2025.gpkg --class-field value --output-path C:\Data\forests\forest-typology-2025\bands\combined\raster_59H_2025.gpkg
@@ -278,12 +278,12 @@ uv run python src\merge_polygons.py --input-path C:\Data\forests\forest-typology
 
 ## Reproject a GeoPackage
 
-`reproject-geopackage` reads every layer from an input GeoPackage, detects and
+**reproject-geopackage** reads every layer from an input GeoPackage, detects and
 reports each layer's source spatial reference, and writes every layer in the
 requested target spatial reference.
 
-For example, transform layers from WGS 84 / UTM zone 59S (`EPSG:32759`) to
-NZGD2000 (`EPSG:4167`):
+For example, transform layers from WGS 84 / UTM zone 59S (**EPSG:32759**) to
+NZGD2000 (**EPSG:4167**):
 
 ```cmd
 uv run reproject-geopackage ^
@@ -293,21 +293,21 @@ uv run reproject-geopackage ^
 ```
 
 The source CRS is read independently for every layer; it does not need to be
-supplied. Existing output GeoPackages are protected unless `--overwrite` is
+supplied. Existing output GeoPackages are protected unless **--overwrite** is
 used. All transformed layers are first written to a temporary GeoPackage, so
 the destination is replaced only after every layer succeeds. A
-`<output-stem>_reproject_geopackage.log` file is written beside the output.
+**\<output-stem\>\_reproject\_geopackage.log** file is written beside the output.
 
-The reusable `GeoPackageReprojector` class is available from
-`src.reproject_geopackage` and returns the source CRS, target CRS, and feature
+The reusable **GeoPackageReprojector** class is available from
+**src.reproject\_geopackage** and returns the source CRS, target CRS, and feature
 count for each layer.
 
-For a source named `source.tif`, outputs are named
-`source_band_1.parquet`, `source_band_2.parquet`, and so on. Use
-`--connectivity 8` to merge diagonally touching cells, `--include-nodata` to
-retain nodata regions, and `--overwrite` to replace existing outputs.
+For a source named **source.tif**, outputs are named
+**source\_band\_1.parquet**, **source\_band\_2.parquet**, and so on. Use
+**--connectivity 8** to merge diagonally touching cells, **--include-nodata** to
+retain nodata regions, and **--overwrite** to replace existing outputs.
 
-Use `--values` to polygonize only exact matching raster values:
+Use **--values** to polygonize only exact matching raster values:
 
 ```cmd
 uv run raster-polygonize ^
@@ -316,7 +316,7 @@ uv run raster-polygonize ^
   --values 1 2 7
 ```
 
-Each selected value remains distinct in the output `value` column; the values
+Each selected value remains distinct in the output **value** column; the values
 are filtered, not combined into one class. If a band has no matching records,
 no output file or GeoPackage layer is created for it, and the skipped band is
 reported when processing finishes.
@@ -333,14 +333,14 @@ uv run raster-polygonize ^
 
 Running the command again with a different layer name adds that layer to the
 same GeoPackage and preserves existing layers. Existing layer names are
-protected by default; pass `--overwrite` to replace a matching layer. For a
-multi-band source, `_band_N` is appended to the supplied layer name.
+protected by default; pass **--overwrite** to replace a matching layer. For a
+multi-band source, **\_band\_N** is appended to the supplied layer name.
 
 ## Classify and extract threshold polygons
 
-The `utils/binary_classify_raster_extract.py` utility classifies valid cells with
-values less than or equal to `75` as `1`, treats values greater than `75` as
-`0`, merges connected class-1 cells, and exports only the class-1 polygons.
+The **utils/binary\_classify\_raster\_extract.py** utility classifies valid cells with
+values less than or equal to **75** as **1**, treats values greater than **75** as
+**0**, merges connected class-1 cells, and exports only the class-1 polygons.
 Nodata cells are excluded.
 
 Run with the configured default TIFF:
@@ -372,7 +372,7 @@ uv run python utils\binary_classify_raster_extract.py ^
   --output-folder C:\Data\exports
 ```
 
-Pass `--overwrite` to replace existing outputs.
+Pass **--overwrite** to replace existing outputs.
 
 ## Test
 

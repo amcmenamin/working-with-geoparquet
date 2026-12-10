@@ -1,10 +1,10 @@
 # Quick Reference: Merge & Smooth Polygons
 
 ## Status
-- ✅ `merge_polygons.py` - **Active, fully supported**
-- ✅ `smooth_polygons.py` - **Active, fully supported**  
-- ⚠️ `merge_and_smooth_polygons.py` - **Deprecated, use separate modules**
-- 📦 Backup: `deprecated/merge_and_smooth_polygons.py.bak`
+- ✅ **merge\_polygons.py** - **Active, fully supported**
+- ✅ **smooth\_polygons.py** - **Active, fully supported**  
+- ⚠️ **merge\_and\_smooth\_polygons.py** - **Deprecated, use separate modules**
+- 📦 Backup: **deprecated/merge\_and\_smooth\_polygons.py.bak**
 
 ## Import Statements
 
@@ -123,11 +123,11 @@ python -m src.smooth_polygons \
 
 | Old | New | Module |
 |-----|-----|--------|
-| `chaikin_iterations` | `iterations` | `smooth_polygons()` |
-| `tolerance` (smoothing) | `tolerance` | `smooth_polygons()` |
-| `tolerance` (simplification) | `simplify_tolerance` | `GeoPackagePolygonMerger` |
-| `processing_crs` | `processing_crs` | Both |
-| `overwrite` | `overwrite` | Both |
+| **chaikin\_iterations** | **iterations** | **smooth\_polygons()** |
+| **tolerance** (smoothing) | **tolerance** | **smooth\_polygons()** |
+| **tolerance** (simplification) | **simplify\_tolerance** | **GeoPackagePolygonMerger** |
+| **processing\_crs** | **processing\_crs** | Both |
+| **overwrite** | **overwrite** | Both |
 
 ## Testing
 
@@ -144,10 +144,10 @@ pytest tests/test_split_polygon_scripts.py -v
 
 ## Need Help?
 
-- **Migration from old API**: See `MIGRATION_NOTES.md`
-- **Full transition details**: See `TRANSITION_SUMMARY.md`
-- **Function source code**: `src/merge_polygons.py`, `src/smooth_polygons.py`
-- **Tests**: `tests/test_merge_and_smooth_polygons.py`, `tests/test_split_polygon_scripts.py`
+- **Migration from old API**: See **MIGRATION\_NOTES.md**
+- **Full transition details**: See **TRANSITION\_SUMMARY.md**
+- **Function source code**: **src/merge\_polygons.py**, **src/smooth\_polygons.py**
+- **Tests**: **tests/test\_merge\_and\_smooth\_polygons.py**, **tests/test\_split\_polygon\_scripts.py**
 
 ---
 

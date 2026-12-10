@@ -61,13 +61,13 @@ python -m src.smooth_polygons \
 
 | Parameter | What it Does | For Your Case |
 |-----------|---|---|
-| `--input-path` | GeoPackage to read | Your forest data file |
-| `--output-path` | GeoPackage to write | Where to save smoothed version |
-| `--tolerance` | Remove vertices closer than this distance (in meters) | 2-10m suggested |
-| `--smoothing-iterations` | Number of smoothing passes (Chaikin) | 1-3 suggested |
-| `--overwrite` | Overwrite output file if exists | Use this for testing |
-| `--input-layer` | Process only specific layer | Use if you have multiple layers |
-| `--processing-crs` | Metric CRS for calculations | EPSG:2193 (default, good for NZ) |
+| **--input-path** | GeoPackage to read | Your forest data file |
+| **--output-path** | GeoPackage to write | Where to save smoothed version |
+| **--tolerance** | Remove vertices closer than this distance (in meters) | 2-10m suggested |
+| **--smoothing-iterations** | Number of smoothing passes (Chaikin) | 1-3 suggested |
+| **--overwrite** | Overwrite output file if exists | Use this for testing |
+| **--input-layer** | Process only specific layer | Use if you have multiple layers |
+| **--processing-crs** | Metric CRS for calculations | EPSG:2193 (default, good for NZ) |
 
 ---
 
@@ -83,7 +83,7 @@ python -m src.smooth_polygons \
 ```
 
 ### 2. Inspect the Output
-- Open `test_smooth_light.gpkg` in QGIS or your GIS tool
+- Open **test\_smooth\_light.gpkg** in QGIS or your GIS tool
 - Check if the polygon complexity is reduced to your liking
 - If still too complex, try moderate settings
 
@@ -145,23 +145,23 @@ For complex forest data:
 ## Troubleshooting
 
 ### "Output looks too simplified"
-→ Reduce `--tolerance` (try 1.0 or 2.0)
+→ Reduce **--tolerance** (try 1.0 or 2.0)
 
 ### "Boundaries are still too jagged"
-→ Increase `--smoothing-iterations` (try 2 or 3)
+→ Increase **--smoothing-iterations** (try 2 or 3)
 
 ### "Boundaries lost important detail"
-→ Reduce `--tolerance`
-→ Reduce `--smoothing-iterations`
+→ Reduce **--tolerance**
+→ Reduce **--smoothing-iterations**
 
 ### "File already exists" error
-→ Add `--overwrite` flag to replace it
-→ Or use a different `--output-path`
+→ Add **--overwrite** flag to replace it
+→ Or use a different **--output-path**
 
 ### "Processing is slow"
-→ Reduce `--tolerance` (fewer vertices = faster)
-→ Reduce `--smoothing-iterations`
-→ Or use `--input-layer` to process one layer at a time
+→ Reduce **--tolerance** (fewer vertices = faster)
+→ Reduce **--smoothing-iterations**
+→ Or use **--input-layer** to process one layer at a time
 
 ---
 
@@ -200,10 +200,10 @@ python -m src.smooth_polygons \
 ```
 
 Just replace:
-- `YOUR_INPUT_FILE.gpkg` with your actual file
-- `YOUR_OUTPUT_FILE.gpkg` with desired output name
-- `5.0` with your chosen tolerance (2-10 recommended)
-- `2` with your chosen iterations (1-3 recommended)
+- **YOUR\_INPUT\_FILE.gpkg** with your actual file
+- **YOUR\_OUTPUT\_FILE.gpkg** with desired output name
+- **5.0** with your chosen tolerance (2-10 recommended)
+- **2** with your chosen iterations (1-3 recommended)
 
 ---
 

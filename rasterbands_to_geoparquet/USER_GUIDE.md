@@ -9,7 +9,7 @@ processing the Forest Typology dataset published on Source Cooperative:
 <https://source.coop/epoch/forest-typology-2020>
 
 The main control point for the Forest Typology workflow is
-`src\classify_and_export_forest_typology.py`. The workflow:
+**src\\classify\_and\_export\_forest\_typology.py**. The workflow:
 
 1. Identifies the TIFF references for a selected year.
 2. Creates local VRT files for those TIFFs.
@@ -24,7 +24,7 @@ downstream analysis.
 
 ## Prerequisites
 
-Run the commands below from the `rasterbands_to_geoparquet` directory. Install
+Run the commands below from the **rasterbands\_to\_geoparquet** directory. Install
 the project dependencies with [uv](https://docs.astral.sh/uv/):
 
 ```powershell
@@ -33,19 +33,19 @@ uv sync
 
 The classification command expects a local catalog GeoParquet file containing:
 
-- `forty:year`: the year associated with each item.
-- `assets`: an object containing a `data.href` TIFF URL.
+- **forty:year**: the year associated with each item.
+- **assets**: an object containing a **data.href** TIFF URL.
 
 The default class layer configuration is in
-`src\forest_typology_layers.yml`. It exports the following values:
+**src\\forest\_typology\_layers.yml**. It exports the following values:
 
 | Layer | Classification values |
 | --- | --- |
-| `primary_forest` | `1`, `7` |
-| `natural_regen_forest` | `2` |
-| `plantation_forest` | `4` |
-| `crops_agroforestry` | `5` |
-| `other_land` | `6` |
+| **primary\_forest** | **1**, **7** |
+| **natural\_regen\_forest** | **2** |
+| **plantation\_forest** | **4** |
+| **crops\_agroforestry** | **5** |
+| **other\_land** | **6** |
 
 ## End-to-end example
 
@@ -65,8 +65,8 @@ The command reads only the selected year and TIFF references from the catalog.
 For each reference it creates or reuses a VRT, classifies the selected bands,
 and polygonizes the configured classes.
 
-By default, classification uses bands `1 2 4 5 6 7` and a minimum confidence
-of `130`. Override these settings when needed:
+By default, classification uses bands **1 2 4 5 6 7** and a minimum confidence
+of **130**. Override these settings when needed:
 
 ```powershell
 uv run python src\classify_and_export_forest_typology.py `
@@ -79,16 +79,16 @@ uv run python src\classify_and_export_forest_typology.py `
 
 Expected outputs include:
 
-- `raster_<map-sheet>_2024.gpkg`: a GeoPackage for each map sheet found in the
+- **raster\_\<map-sheet\>\_2024.gpkg**: a GeoPackage for each map sheet found in the
   selected references.
-- Configured layers such as `primary_forest` and `plantation_forest` in each
+- Configured layers such as **primary\_forest** and **plantation\_forest** in each
   GeoPackage.
-- `classify_and_export_forest_typology_2024.log`: progress and error details.
+- **classify\_and\_export\_forest\_typology\_2024.log**: progress and error details.
 
 Intermediate VRT files are retained for reuse. Classified TIFF files are
-deleted after successful export by default. Pass `--keep-class-tiffs` to retain
+deleted after successful export by default. Pass **--keep-class-tiffs** to retain
 them for inspection. Existing configured GeoPackage layers are skipped rather
-than rebuilt; use `--overwrite` when rerunning exports that should replace
+than rebuilt; use **--overwrite** when rerunning exports that should replace
 existing layers.
 
 If a catalog is not available, the legacy references file can be used instead:
@@ -102,7 +102,7 @@ uv run python src\classify_and_export_forest_typology.py `
 
 ### 2. Merge polygons
 
-Use the `value` field to merge the polygon classes in a generated GeoPackage:
+Use the **value** field to merge the polygon classes in a generated GeoPackage:
 
 ```powershell
 uv run python src\merge_polygons.py `
@@ -116,8 +116,8 @@ value. Disconnected polygons and polygons that touch only at a point remain
 separate features.
 
 The output contains one merged layer for each input layer. A log file named
-`raster_60H_2024_utm_merge_polygons.log` is written beside the
-output GeoPackage. Existing output layers are protected unless `--overwrite`
+**raster\_60H\_2024\_utm\_merge\_polygons.log** is written beside the
+output GeoPackage. Existing output layers are protected unless **--overwrite**
 is supplied.
 
 To combine one layer from multiple GeoPackages in a folder, use the folder as
@@ -130,22 +130,22 @@ uv run python src\merge_polygons.py `
   --class-field value
 ```
 
-This writes `merged_primary_forest.gpkg` in the input folder by default. Use
-`--output-path` to choose a different destination. Matching layers are
-transformed to `EPSG:2193` (`--processing-crs`) as they are read, merged and
-simplified in metres, and the result is transformed to `EPSG:4167`
-(`--target-crs`) before it is written.
+This writes **merged\_primary\_forest.gpkg** in the input folder by default. Use
+**--output-path** to choose a different destination. Matching layers are
+transformed to **EPSG:2193** (**--processing-crs**) as they are read, merged and
+simplified in metres, and the result is transformed to **EPSG:4167**
+(**--target-crs**) before it is written.
 
-Add `--simplify-tolerance` to reduce the vertex count of the merged polygons.
-The value is in metres; start with the raster pixel size (for example `10`).
+Add **--simplify-tolerance** to reduce the vertex count of the merged polygons.
+The value is in metres; start with the raster pixel size (for example **10**).
 Values below the pixel size have no effect. Shared boundaries are simplified
 once, so neighbouring classes stay gap and overlap free. The log reports the
 vertex counts before and after simplification.
 
 To simplify coverage and apply Chaikin boundary smoothing, run the separate
-smoothing command. Each layer is temporarily transformed to `EPSG:2193`, so
+smoothing command. Each layer is temporarily transformed to **EPSG:2193**, so
 tolerance is measured in metres, then returned to its original CRS for output.
-Use `--processing-crs` to select another temporary CRS:
+Use **--processing-crs** to select another temporary CRS:
 
 ```powershell
 uv run python src\smooth_polygons.py `
@@ -172,7 +172,7 @@ uv run python src\reproject_geopackage.py `
 
 The command reads the source CRS independently for every layer, transforms all
 layers, and writes the result to the output GeoPackage. It also writes a
-`raster_60H_2024_reproject_geopackage.log` file beside the output. The
+**raster\_60H\_2024\_reproject\_geopackage.log** file beside the output. The
 original merged GeoPackage is not changed.
 
 ## Inspecting results
@@ -182,7 +182,7 @@ layers exported, skipped existing layers, feature counts, and errors. A
 successful run should leave:
 
 1. One or more classified GeoPackages in the year output folder.
-2. A merged GeoPackage in the `combined` folder.
+2. A merged GeoPackage in the **combined** folder.
 3. A reprojected GeoPackage suitable for use in the target CRS.
 
 Use the command-line help to review all available options:
