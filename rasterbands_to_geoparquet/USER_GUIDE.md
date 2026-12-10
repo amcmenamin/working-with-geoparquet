@@ -17,6 +17,7 @@ For a short tour of every tool see **README.md**. For every option see
 | 3 | **smooth-polygons** (optional) | Simplified, rounded boundaries |
 | 4 | **reproject-geopackage** | Output in the CRS you need, such as NZTM2000 |
 | 5 | **add-forest-class-name** (optional) | A readable **class\_name** column on each class layer |
+| 6 | **compare-polygons** | Where forest is found in only one of two years |
 
 Check the log files and look at the output in a GIS after each step before
 using the results.
@@ -32,8 +33,10 @@ subfolder named after the step:
 | **...\\forest-typology-2017\\merge** | Step 2 | **forests.gpkg** |
 | **...\\forest-typology-2017\\smooth** | Step 3 | **forests.gpkg** |
 | **...\\forest-typology-2017\\epsg-2193** | Step 4 | **forests\_nztm.gpkg** |
+| **C:\\Data\\forests\\change-2017-2025** | Step 6 | **forests\_change\_nztm.gpkg** |
 
-For another year, change the year in the folder name and in **--year**. See
+For another year, change the year in the folder name and in **--year**. Step 6
+compares two years, so its output has a folder of its own. See
 [Full workflow: 2017 and 2025](#full-workflow-2017-and-2025) for every command
 in order.
 
@@ -326,10 +329,54 @@ any column other than the class field. Other layers are left unchanged. The
 command stops without changing anything if a layer already has a **class\_name**
 column.
 
+## Step 6: Compare two years
+
+**compare-polygons** shows where a forest class is found in one year but not
+the other. Run steps 1 to 4 for both years first, then compare the final
+GeoPackages:
+
+```powershell
+uv run compare-polygons `
+  --year1-path C:\Data\forests\forest-typology-2017\epsg-2193\forests_nztm.gpkg `
+  --year2-path C:\Data\forests\forest-typology-2025\epsg-2193\forests_nztm.gpkg `
+  --year1 2017 `
+  --year2 2025 `
+  --output-path C:\Data\forests\change-2017-2025\forests_change_nztm.gpkg `
+  --min-area 100
+```
+
+Every layer found in both GeoPackages is compared; add **--input-layer** to
+compare just one, such as **primary\_forest**. For each layer:
+
+- Polygons, or parts of polygons, covered in both years are removed.
+- Parts found only in 2017 are kept with **year** set to **2017**: forest that
+  is no longer there in 2025.
+- Parts found only in 2025 are kept with **year** set to **2025**: new forest.
+
+No output polygons overlap. Each one also has **source\_fid**, the fid of the
+polygon it came from in that year's GeoPackage, the class **value**, and
+**area\_m2**.
+
+The comparison is done in metres. If the inputs are geographic, such as
+Option B merge output in **EPSG:4167**, add **--working-crs EPSG:2193**. That
+is also the default, so the option only matters if you want a different
+projected CRS. The output stays in the year-1 CRS.
+
+Because each year is classified, simplified and smoothed on its own, the
+boundaries of unchanged forest rarely line up exactly. The comparison leaves
+thin slivers along them. **--min-area** drops polygons smaller than the given
+area in square metres. One ForTy pixel is 100 m², so start with **100** and
+raise it if slivers remain.
+
+The comparison is by layer, not by class value. A polygon that changes from
+class **1** to **7** stays in **primary\_forest** and is not reported as
+change.
+
 ## Full workflow: 2017 and 2025
 
 The same sequence for each year: classify and export, merge each layer across
-all map sheets, smooth, then project to NZTM2000.
+all map sheets, smooth, then project to NZTM2000. Then compare
+the two years.
 
 ### 2017
 
@@ -387,6 +434,18 @@ uv run reproject-geopackage `
   --target-crs EPSG:2193
 ```
 
+### Compare 2017 and 2025
+
+```powershell
+uv run compare-polygons `
+  --year1-path C:\Data\forests\forest-typology-2017\epsg-2193\forests_nztm.gpkg `
+  --year2-path C:\Data\forests\forest-typology-2025\epsg-2193\forests_nztm.gpkg `
+  --year1 2017 `
+  --year2 2025 `
+  --output-path C:\Data\forests\change-2017-2025\forests_change_nztm.gpkg `
+  --min-area 100
+```
+
 ## Checking results
 
 A successful run leaves, in each year folder:
@@ -395,6 +454,8 @@ A successful run leaves, in each year folder:
 2. **merge\\forests.gpkg**, with one layer per merged class.
 3. **smooth\\forests.gpkg**, if you ran step 3.
 4. **epsg-2193\\forests\_nztm.gpkg**, the final output in NZTM2000.
+
+Comparing two years also leaves **change-2017-2025\\forests\_change\_nztm.gpkg**.
 
 Each step writes a log file beside its output. The log records the inputs,
 layers processed, feature counts, skipped items and any errors, and ends with

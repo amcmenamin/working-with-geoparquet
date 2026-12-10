@@ -22,7 +22,8 @@ src/
 │   ├── crs.py
 │   ├── merge_polygons.py
 │   ├── smooth_polygons.py
-│   └── reproject_geopackage.py
+│   ├── reproject_geopackage.py
+│   └── compare_polygons.py
 └── forest_typology/   the ForTy workflow
     ├── run_classify_and_export.py
     ├── classify_and_export_forest_typology.py
