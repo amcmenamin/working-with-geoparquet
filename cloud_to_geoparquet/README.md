@@ -57,8 +57,8 @@ This README is for developers. To run the tools, see:
 | [USER_GUIDE_CREATE_PARQUET_STAC.md](USER_GUIDE_CREATE_PARQUET_STAC.md) | Creating a STAC GeoParquet catalog from STAC JSON |
 | [README_DUCKDB_SQL.md](README_DUCKDB_SQL.md) | Example DuckDB SQL for STAC GeoParquet catalogs and DuckDB catalogs |
 | [src/README_CODE.md](src/README_CODE.md) | How the modules fit together |
-| [PYINSTALLER.md](PYINSTALLER.md) | Building the standalone executable |
-| [runtime-release/README.md](runtime-release/README.md) | Using the released executable |
+| [PYINSTALLER.md](PYINSTALLER.md) | Building the standalone executables (one per tool) |
+| [runtime-release/README.md](runtime-release/README.md) | Using the released executables |
 
 ## Requirements
 
@@ -115,7 +115,7 @@ cloud_to_geoparquet/
 ├── tests/                               pytest suite
 ├── stac_examples/                       Sample STAC GeoParquet outputs
 ├── Dockerfile                           Container image for the extractor
-└── geoparquet-extract.spec              PyInstaller build spec
+└── geoparquet-extract.spec              PyInstaller build spec (all three tools)
 ```
 
 Modules import **from src.\<module\>** first and fall back to **from \<module\>**, so
