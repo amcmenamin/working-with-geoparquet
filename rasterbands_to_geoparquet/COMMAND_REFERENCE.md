@@ -11,7 +11,7 @@ For a tour of the tools see **README.md**. For the Forest Typology workflow see
   **raster-polygonize**, **create-single-tiff-vrt**, **classify-vrt-bands**
 - Forest Typology commands: **classify-and-export**, **add-forest-class-name**
 - Vector commands: **merge-polygons**, **smooth-polygons**,
-  **reproject-geopackage**, **compare-polygons**
+  **reproject-geopackage**
 
 ## Raster source options
 
@@ -256,33 +256,3 @@ the layer and reported.
 | **--overwrite** | off | Replace an existing output, or the input when both paths are the same |
 
 Log: **\<output-stem\>\_reproject\_geopackage.log**.
-
-## compare-polygons
-
-Compares matching layers in two GeoPackages, such as two years of the same
-forest layers. For each layer it keeps the parts of year-1 polygons not
-covered by year 2, and the parts of year-2 polygons not covered by year 1.
-Areas present in both are removed, so no output polygons overlap.
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| **--year1-path** | required | Earlier GeoPackage |
-| **--year2-path** | required | Later GeoPackage |
-| **--year1** | required | Label written to **year** for year-1 polygons, such as **2017** |
-| **--year2** | required | Label written to **year** for year-2 polygons, such as **2025** |
-| **--output-path** | required | Output GeoPackage. Other layers in it are kept |
-| **--input-layer** | all shared layers | Compare only this layer. Without it, every layer name found in both inputs is compared; layers in only one input are skipped and logged |
-| **--min-area** | **0** | Drop output polygons smaller than this many square metres |
-| **--working-crs** | **EPSG:2193** | Projected CRS in metres for the comparison when year 1 is geographic, such as **EPSG:4167**. Ignored when year 1 is already in metres. **--processing-crs** is accepted as an alias |
-| **--overwrite** | off | Replace output layers that already exist |
-
-Each output layer has the same name as its input layer and holds:
-
-- **year**: the **--year1** or **--year2** label.
-- **source\_fid**: the fid of the polygon in that year's GeoPackage.
-- The source polygon's other columns, such as **value**.
-- **area\_m2**: area in square metres.
-
-Output polygons are single-part and in the year-1 CRS.
-
-Log: **\<output-stem\>\_compare\_polygons.log**.

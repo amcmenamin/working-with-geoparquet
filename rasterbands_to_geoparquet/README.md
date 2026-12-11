@@ -47,7 +47,6 @@ command to list its options.
 | **merge-polygons** | Dissolve touching polygons of the same class, optionally simplifying |
 | **smooth-polygons** | Simplify and Chaikin-smooth polygon boundaries |
 | **reproject-geopackage** | Reproject every layer of a GeoPackage |
-| **compare-polygons** | Keep polygons found in only one of two GeoPackages, such as two years |
 
 The code in **src** is grouped by purpose:
 
@@ -55,7 +54,7 @@ The code in **src** is grouped by purpose:
 | --- | --- |
 | **src/raster** | General raster utilities (the first five commands above) |
 | **src/forest\_typology** | The Forest Typology workflow and its YAML configuration |
-| **src/vector** | GeoPackage post-processing: merge, smooth, reproject, compare |
+| **src/vector** | GeoPackage post-processing: merge, smooth, reproject |
 | **src/common** | Shared helpers used by the other packages |
 
 ## Quick examples
@@ -146,13 +145,6 @@ uv run reproject-geopackage `
   --input-path C:\data\smoothed.gpkg `
   --output-path C:\data\smoothed_4167.gpkg `
   --target-crs EPSG:4167
-
-uv run compare-polygons `
-  --year1-path C:\data\2017.gpkg `
-  --year2-path C:\data\2025.gpkg `
-  --year1 2017 `
-  --year2 2025 `
-  --output-path C:\data\change.gpkg
 ```
 
 See **USER\_GUIDE.md** for how these fit into the Forest Typology workflow, and
