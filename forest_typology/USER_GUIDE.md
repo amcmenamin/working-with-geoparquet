@@ -37,9 +37,15 @@ For another year, change the year in the folder name and in **--year**. See
 [Full workflow: 2017 and 2025](#full-workflow-2017-and-2025) for every command
 in order.
 
+### After this workflow
+
+Step 1 leaves a VRT for every tile in each year folder. To find where a forest
+class changed between two years, and what it changed to, see
+**CHANGE\_DETECTION\_GUIDE.md**.
+
 ## Before you start
 
-Run all commands from the **rasterbands\_to\_geoparquet** directory, after
+Run all commands from the **forest\_typology** directory, after
 installing dependencies once:
 
 ```powershell

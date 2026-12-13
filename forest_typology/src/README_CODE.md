@@ -27,6 +27,8 @@ src/
     ├── run_classify_and_export.py
     ├── classify_and_export_forest_typology.py
     ├── add_forest_class_name.py
+    ├── run_identify_areas_of_change.py
+    ├── identify_areas_of_change.py
     └── config/*.yml
 ```
 
@@ -132,6 +134,23 @@ logging, timing. The processing is in
 | **export\_classified\_raster()** | Call **RasterPolygonizer** for one class layer |
 | **create\_vrts\_for\_year()** | Create VRTs only, without classifying |
 
+**run\_identify\_areas\_of\_change.py** is the entry point for
+**identify-areas-of-change**: it pairs VRTs by name across two year folders,
+skips finished tiles, logs per-tile failures and writes the combined CSV. The
+processing for one tile is in **identify\_areas\_of\_change.py**:
+
+| Function | Purpose |
+| --- | --- |
+| **identify\_areas\_of\_change()** | Read both VRTs block by block, classify in memory, write the change and transition rasters and the tile CSV |
+| **layer\_code\_lookup()** | 256-entry array mapping each class value to its layer code |
+| **compare\_layer\_codes()** | Masks, change and transition arrays for one block |
+| **tile\_output\_paths()** | Output file names for a tile, layer and pair of years |
+| **write\_transitions\_csv()** | One row per transition code |
+
+Classification uses **classify\_scores()** from **raster/classify\_vrt\_bands.py**,
+the same per-block function **classify-vrt-bands** uses, so no class TIFF is
+written unless **keep\_intermediate** is set.
+
 **add\_forest\_class\_name.py** (**GeoPackageClassNameAdder**) adds
 **class\_name** from **forest\_band\_class.yml**, rewriting the GeoPackage through
 a temporary file.
@@ -140,8 +159,8 @@ Configuration files, found relative to the module through **CONFIG\_FOLDER**:
 
 | File | Used by | Contents |
 | --- | --- | --- |
-| **forest\_typology\_layers.yml** | **classify-and-export** | Layer name and class values to export |
-| **forest\_band\_class.yml** | **add-forest-class-name** | Display name, definition and example per layer |
+| **forest\_typology\_layers.yml** | **classify-and-export**, **identify-areas-of-change** | Layer name and class values; order sets the layer codes in transition rasters |
+| **forest\_band\_class.yml** | **add-forest-class-name**, **identify-areas-of-change** | Display name, definition and example per layer |
 | **nz\_forest\_typology\_hrefs.yml** | **classify-and-export --hrefs-path** | TIFF URLs by year |
 
 ## Shared conventions
@@ -252,6 +271,8 @@ uv run pytest
 | **test\_classify\_vrt\_bands.py** | **classify\_vrt\_bands** |
 | **test\_classify\_and\_export\_forest\_typology.py** | **forest\_typology** processing and **run\_classify\_and\_export** |
 | **test\_add\_forest\_class\_name.py** | **add\_forest\_class\_name** |
+| **test\_identify\_areas\_of\_change.py** | **identify\_areas\_of\_change** |
+| **test\_run\_identify\_areas\_of\_change.py** | **run\_identify\_areas\_of\_change**: pairing, skip, failures, combined CSV |
 | **test\_split\_polygon\_scripts.py** | **merge\_polygons**, **smooth\_polygons**, **crs**, folder merge |
 | **test\_merge\_and\_smooth\_polygons.py** | Merge and smooth used together |
 | **test\_reproject\_geopackage.py** | **reproject\_geopackage** |

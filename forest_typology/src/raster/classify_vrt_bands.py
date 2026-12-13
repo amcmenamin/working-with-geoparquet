@@ -45,6 +45,36 @@ class ClassificationResult:
     minimum_confidence: float | None
 
 
+def rasterio_options() -> dict[str, str]:
+    """GDAL settings for reading VRTs: no directory scans, no VRT Python."""
+    options = {
+        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
+        "GDAL_VRT_ENABLE_PYTHON": "NO",
+    }
+    bundled_proj_data = Path(rasterio.__file__).parent / "proj_data"
+    if bundled_proj_data.is_dir():
+        options["PROJ_DATA"] = str(bundled_proj_data)
+    return options
+
+
+def classify_scores(
+    scores: np.ndarray,
+    class_values: np.ndarray,
+    minimum_confidence: float | None,
+) -> np.ndarray:
+    """Classify a ``(bands, rows, cols)`` score block in memory.
+
+    ``class_values[i]`` is the class written where band ``i`` of ``scores``
+    wins. Returns a ``uint8`` array using the module's class value meanings.
+    """
+    nodata = (scores == NODATA_VALUE).any(axis=0)
+    classes = class_values[scores.argmax(axis=0)]
+    if minimum_confidence is not None:
+        classes[scores.max(axis=0) < minimum_confidence] = UNCERTAIN_VALUE
+    classes[nodata] = NODATA_VALUE
+    return classes
+
+
 def classify_vrt_bands(
     source_path: str | Path,
     bands: Sequence[int],
@@ -85,15 +115,7 @@ def classify_vrt_bands(
         raise FileExistsError(f"Output file already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    rasterio_options = {
-        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
-        "GDAL_VRT_ENABLE_PYTHON": "NO",
-    }
-    bundled_proj_data = Path(rasterio.__file__).parent / "proj_data"
-    if bundled_proj_data.is_dir():
-        rasterio_options["PROJ_DATA"] = str(bundled_proj_data)
-
-    with rasterio.Env(**rasterio_options):
+    with rasterio.Env(**rasterio_options()):
         with rasterio.open(source) as dataset:
             unavailable = [
                 band for band in selected_bands if band > dataset.count
@@ -126,13 +148,9 @@ def classify_vrt_bands(
                 with rasterio.open(temporary_output, "w", **profile) as destination:
                     for _, window in dataset.block_windows(selected_bands[0]):
                         scores = dataset.read(selected_bands, window=window)
-                        nodata = (scores == NODATA_VALUE).any(axis=0)
-                        classes = class_values[scores.argmax(axis=0)]
-
-                        if minimum_confidence is not None:
-                            top_scores = scores.max(axis=0)
-                            classes[top_scores < minimum_confidence] = UNCERTAIN_VALUE
-                        classes[nodata] = NODATA_VALUE
+                        classes = classify_scores(
+                            scores, class_values, minimum_confidence
+                        )
                         destination.write(classes, 1, window=window)
 
                     destination.set_band_description(

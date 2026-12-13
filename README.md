@@ -10,7 +10,7 @@ See tool folder for more detail readmes and user gudies.
 
 **cloud_to_tiff** downloads TIFF imagery selected spatially from an Item-depth GeoParquet STAC catalog. It supports public S3, HTTPS, and local assets.
 
-**rasterbands_to_geoparquet** - **WORK IN PORGRESS** - Focus on forest typology open data and looking at extracting information and optionally around concept of converting multi band rasters in single bands or geoparquet. Concept code under development at this point, but does work.
+**forest_typology** - **WORK IN PORGRESS** - Focus on forest typology open data and looking at extracting information and optionally around concept of converting multi band rasters in single bands or geoparquet. Concept code under development at this point, but does work. Includes change detection between two years of forest typology, such as where plantation forest was lost and what it became.
 
 # Some other sites
 Working with Tiff - concepts and different approaches - https://github.com/amcmenamin/concept-nzimagery-access/

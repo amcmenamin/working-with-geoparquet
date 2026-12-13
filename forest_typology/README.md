@@ -17,13 +17,14 @@ before using them in downstream analysis.
 | --- | --- |
 | **README.md** (this file) | Overview, install, and a short example of each tool |
 | **USER\_GUIDE.md** | The end-to-end Forest Typology workflow, step by step |
+| **CHANGE\_DETECTION\_GUIDE.md** | Finding where a forest class changed between two years, and what it became |
 | **COMMAND\_REFERENCE.md** | Every command and option, with defaults and behaviour |
 | **src/README\_CODE.md** | Developer notes: packages, modules, Python API, tests |
 | **utils/README.md** | The standalone threshold classification scripts in **utils** |
 
 ## Install
 
-Run everything from the **rasterbands\_to\_geoparquet** directory. Install the
+Run everything from the **forest\_typology** directory. Install the
 dependencies with [uv](https://docs.astral.sh/uv/):
 
 ```powershell
@@ -44,6 +45,7 @@ command to list its options.
 | **classify-vrt-bands** | Classify each pixel by its highest-scoring band |
 | **classify-and-export** | Forest Typology: classify a year of tiles and export class polygons |
 | **add-forest-class-name** | Forest Typology: add a readable **class\_name** column to class layers |
+| **identify-areas-of-change** | Forest Typology: find cells where a class changed between two years, and what it changed to |
 | **merge-polygons** | Dissolve touching polygons of the same class, optionally simplifying |
 | **smooth-polygons** | Simplify and Chaikin-smooth polygon boundaries |
 | **reproject-geopackage** | Reproject every layer of a GeoPackage |
@@ -146,6 +148,20 @@ uv run reproject-geopackage `
   --output-path C:\data\smoothed_4167.gpkg `
   --target-crs EPSG:4167
 ```
+
+### Find change between two years
+
+```powershell
+uv run identify-areas-of-change `
+  --year1-folder C:\Data\forests\forest-typology-2017 `
+  --year2-folder C:\Data\forests\forest-typology-2025 `
+  --year1 2017 --year2 2025 `
+  --output-folder C:\Data\forests\change-2017-2025
+```
+
+For every tile VRT found in both folders, this writes a change raster (gained
+or lost plantation forest), a transition raster (what it changed from or to)
+and a CSV of areas. See **CHANGE\_DETECTION\_GUIDE.md**.
 
 See **USER\_GUIDE.md** for how these fit into the Forest Typology workflow, and
 **COMMAND\_REFERENCE.md** for all options.

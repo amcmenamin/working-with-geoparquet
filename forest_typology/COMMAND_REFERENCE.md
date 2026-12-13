@@ -1,7 +1,7 @@
 # Command Reference
 
 Every command, its options and defaults. Run any command from the
-**rasterbands\_to\_geoparquet** directory as **uv run \<command\>**; add
+**forest\_typology** directory as **uv run \<command\>**; add
 **--help** to print its options.
 
 For a tour of the tools see **README.md**. For the Forest Typology workflow see
@@ -9,7 +9,8 @@ For a tour of the tools see **README.md**. For the Forest Typology workflow see
 
 - Raster commands: **rasterbands-to-geoparquet**, **raster-to-bands**,
   **raster-polygonize**, **create-single-tiff-vrt**, **classify-vrt-bands**
-- Forest Typology commands: **classify-and-export**, **add-forest-class-name**
+- Forest Typology commands: **classify-and-export**, **add-forest-class-name**,
+  **identify-areas-of-change**
 - Vector commands: **merge-polygons**, **smooth-polygons**,
   **reproject-geopackage**
 
@@ -177,6 +178,42 @@ changing the GeoPackage in place.
 
 Layers not in the YAML are left unchanged. If any matching layer already has
 **class\_name**, nothing is changed and an error is reported.
+
+## identify-areas-of-change
+
+Pairs the VRTs in two year folders by file name, classifies both years in
+memory and records where one layer changed. See **CHANGE\_DETECTION\_GUIDE.md**.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--year1-folder** | required | Folder of VRTs for the earlier year |
+| **--year2-folder** | required | Folder of VRTs for the later year |
+| **--year1** | required | Earlier year, used in output names |
+| **--year2** | required | Later year, used in output names |
+| **--output-folder** | required | Folder for the outputs and the log |
+| **--pattern** | **\*.vrt** | VRT file names to process, such as **raster\_59G\_\*.vrt** |
+| **--layer** | **plantation\_forest** | Layer from the layers YAML to track |
+| **--layers-path** | **src/forest\_typology/config/forest\_typology\_layers.yml** | Layer names and class values |
+| **--classes-path** | **src/forest\_typology/config/forest\_band\_class.yml** | Class names written to the CSVs |
+| **--bands** | **1 2 4 5 6 7** | Bands to compare |
+| **--minimum-confidence** | **130** | Minimum winning score; cells below it are nodata |
+| **--keep-intermediate** | off | Also write each year's class and layer-mask TIFFs |
+| **--overwrite** | off | Rebuild tiles whose outputs already exist |
+
+Outputs per tile, where **\<tile\>\_\<layer\>** is, for example,
+**raster\_59G\_20\_11\_12\_plantation\_forest**:
+
+| File | Type | Values |
+| --- | --- | --- |
+| **\<tile\>\_\<layer\>\_change\_\<y1\>\_\<y2\>.tif** | **int8** | **1** gained, **0** no change, **-1** lost, **-128** nodata |
+| **\<tile\>\_\<layer\>\_transition\_\<y1\>\_\<y2\>.tif** | **uint8** | **from\_code × 10 + to\_code** where the cell moved into or out of the layer; **0** otherwise; **255** nodata |
+| **\<tile\>\_\<layer\>\_transitions\_\<y1\>\_\<y2\>.csv** | CSV | Cells and hectares per transition code |
+
+A layer's code is its one-based position in the layers YAML. The run also
+writes **all\_tiles\_\<layer\>\_transitions\_\<y1\>\_\<y2\>.csv** and
+**identify\_areas\_of\_change\_\<y1\>\_\<y2\>.log**. Tiles with all three outputs
+are skipped unless **--overwrite** is given. A failed tile is logged and the
+run continues; the exit code is then **1**.
 
 ---
 

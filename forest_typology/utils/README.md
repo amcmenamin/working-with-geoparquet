@@ -1,6 +1,6 @@
 # Raster Classification Utilities
 
-Run these utilities from the **rasterbands\_to\_geoparquet** directory after
+Run these utilities from the **forest\_typology** directory after
 installing the project dependencies:
 
 ```powershell
