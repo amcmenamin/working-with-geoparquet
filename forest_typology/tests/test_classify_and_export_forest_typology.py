@@ -198,11 +198,13 @@ def test_main_reports_each_selected_reference(
         minimum_confidence: float,
         output_path: str | Path,
         overwrite: bool,
+        band_groups=None,
     ) -> None:
         assert Path(source_path).suffix == ".vrt"
         assert bands == (1, 2, 4, 5, 6, 7)
         assert minimum_confidence == 130
         assert overwrite is False
+        assert band_groups[0] == (1, 7)  # primary forest scored together
         Path(output_path).write_text("classified", encoding="utf-8")
 
     monkeypatch.setattr(
@@ -388,6 +390,7 @@ def test_classify_references_processes_each_file_in_sequence(
         minimum_confidence: float,
         output_path: str | Path,
         overwrite: bool,
+        band_groups=None,
     ) -> None:
         events.append(("class", Path(output_path).name))
         assert bands == (1, 2, 4, 5, 6, 7)
@@ -486,6 +489,7 @@ def test_classify_references_skips_preexisting_layer(
         minimum_confidence: float,
         output_path: str | Path,
         overwrite: bool,
+        band_groups=None,
     ) -> None:
         Path(output_path).write_text("classified", encoding="utf-8")
 
@@ -594,6 +598,7 @@ def test_classify_references_overwrite_replaces_existing_layer(
         minimum_confidence: float,
         output_path: str | Path,
         overwrite: bool,
+        band_groups=None,
     ) -> None:
         classify_calls.append(overwrite)
         Path(output_path).write_text("new classification", encoding="utf-8")

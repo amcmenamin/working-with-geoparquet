@@ -55,10 +55,11 @@ from src.forest_typology.classify_and_export_forest_typology import (
     DEFAULT_LAYERS_PATH,
     DEFAULT_MINIMUM_CONFIDENCE,
     LayerExportConfig,
-    load_layer_configs,
+    band_groups_for_layers,
 )
 from src.raster.classify_vrt_bands import (
     NODATA_VALUE as CLASS_NODATA,
+    band_group_indices,
     classify_scores,
     rasterio_options,
 )
@@ -254,6 +255,9 @@ def identify_areas_of_change(
     target = layer_code(configs, layer_name)
     names = [config.name for config in configs]
     class_values = np.asarray(selected_bands, dtype=np.uint8)
+    groups = band_group_indices(
+        selected_bands, band_groups_for_layers(selected_bands, configs)
+    )
 
     destination = Path(output_folder)
     destination.mkdir(parents=True, exist_ok=True)
@@ -335,6 +339,7 @@ def identify_areas_of_change(
                     source.read(selected_bands, window=window),
                     class_values,
                     minimum_confidence,
+                    groups,
                 )
                 for source in sources
             ]

@@ -159,3 +159,29 @@ def test_layer_lookup_rejects_bad_configs() -> None:
     duplicated = (*LAYERS, LayerExportConfig(name="again", values=(4.0,)))
     with pytest.raises(ValueError, match="more than one layer"):
         layer_code_lookup(duplicated)
+
+
+def test_primary_forest_bands_are_scored_together(tmp_path: Path) -> None:
+    # Mature 100 + regrowing 60 = 160 passes confidence 130 though neither
+    # band does alone, so the cell is primary forest in 2017, not nodata.
+    def write(folder: Path, scores: np.ndarray) -> Path:
+        folder.mkdir(parents=True, exist_ok=True)
+        source = folder / "raster_59G_20_11_12.tif"
+        with rasterio.open(
+            source, "w", driver="GTiff", height=1, width=1, count=7,
+            dtype="uint8", transform=from_origin(550880, 5175200, 10, 10),
+        ) as dataset:
+            dataset.write(scores.reshape(7, 1, 1))
+        return create_vrt(source)
+
+    split_primary = np.array([100, 10, 0, 10, 0, 70, 60], dtype=np.uint8)
+    plantation = np.array([0, 0, 0, 250, 0, 0, 0], dtype=np.uint8)
+    year1 = write(tmp_path / "2017", split_primary)
+    year2 = write(tmp_path / "2025", plantation)
+
+    result = identify_areas_of_change(
+        year1, year2, 2017, 2025, tmp_path / "out", layer_configs=LAYERS
+    )
+
+    with rasterio.open(result.transition_path) as transition:
+        assert transition.read(1).tolist() == [[13]]

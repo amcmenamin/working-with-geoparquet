@@ -78,7 +78,7 @@ so whole rasters are never held in memory.
 | **raster\_to\_bands.py** | **RasterToBands**, **BandSplitResult** | One GeoTIFF per band |
 | **raster\_polygonize.py** | **RasterPolygonizer**, **PolygonizeResult** | Equal-value regions to GeoParquet files or GeoPackage layers |
 | **create\_single\_tiff\_vrt.py** | **create\_vrt()** | Local VRT pointing at a TIFF |
-| **classify\_vrt\_bands.py** | **classify\_vrt\_bands()**, **ClassificationResult** | Highest-scoring band per pixel |
+| **classify\_vrt\_bands.py** | **classify\_vrt\_bands()**, **classify\_scores()**, **band\_group\_indices()**, **ClassificationResult** | Highest-scoring band or band group per pixel |
 
 The three **\*\_cli.py** files hold only argument parsing and printing for
 their module. **create\_single\_tiff\_vrt.py** and **classify\_vrt\_bands.py**
@@ -190,6 +190,15 @@ Configuration files, found relative to the module through **CONFIG\_FOLDER**:
   **EPSG:4167** (NZGD2000) where a target is needed.
 
 ## Key algorithms
+
+**Grouped band scoring** (**classify\_scores()** with **band\_group\_indices()**).
+ForTy bands are class probabilities that add up to 250, and primary forest is
+split across bands 1 and 7. **band\_groups\_for\_layers()** groups the selected
+bands by layer; each group's score is the sum of its bands. The winner is the
+argmax of **group\_score × 256 + band\_score**, which picks the highest group
+and then its highest band in one pass, so the output is still a band number.
+The minimum confidence applies to the group score. With no groups it is the
+plain argmax.
 
 **Merging touching polygons** (**merge\_polygons()**). Polygonized tiles are
 already one polygon per patch, so only polygons that meet a neighbour need a

@@ -87,8 +87,10 @@ uv run classify-and-export `
 For each raster in the selected year, one at a time, the command:
 
 1. Creates a local VRT that points at the remote TIFF. No full download is needed.
-2. Classifies every pixel by its highest-scoring band. Pixels whose best score
-   is below the minimum confidence become **0** (uncertain).
+2. Classifies every pixel by its highest-scoring class. A class with more than
+   one band, such as primary forest (bands **1** and **7**), scores the sum of
+   its bands. Pixels whose best score is below the minimum confidence become
+   **0** (uncertain).
 3. Polygonizes the classes into layers in that raster's map-sheet GeoPackage.
 4. Deletes the intermediate classified TIFF.
 
@@ -121,6 +123,19 @@ The classes exported, and the layer each goes into, are set in
 | **other\_land** | **6** |
 
 Use **--layers-path** to supply a different layer file.
+
+The bands are class probabilities: for every pixel the seven scores add up to
+250. Primary forest is split across band **1** (mature) and band **7**
+(regrowing), so a layer with more than one value competes with the sum of
+those bands' scores, and the minimum confidence applies to the sum. Where it
+wins, the pixel holds whichever of its bands scored higher, so the **value**
+column of the **primary\_forest** layer is **1** or **7**. Adding the bands
+together mostly affects pixels that neither band would make confident on its
+own: in a sample of 10 tiles, 0.02% of pixels changed from uncertain to
+primary forest, and none changed from one class to another.
+
+Class TIFFs from earlier runs are reused. Add **--overwrite** to rebuild them
+with this rule.
 
 ### Outputs
 

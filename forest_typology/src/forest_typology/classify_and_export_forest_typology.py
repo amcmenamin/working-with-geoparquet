@@ -252,6 +252,24 @@ def load_layer_configs(layers_path: str | Path) -> tuple[LayerExportConfig, ...]
     return tuple(configs)
 
 
+def band_groups_for_layers(
+    bands: Sequence[int],
+    layer_configs: Sequence[LayerExportConfig],
+) -> tuple[tuple[int, ...], ...]:
+    """Group the selected bands by layer, such as ``((1, 7), (2,), ...)``.
+
+    A layer's bands are scored together: the bands are class probabilities,
+    so a class split across two bands (primary forest mature and regrowing)
+    competes with their sum.
+    """
+    groups = []
+    for config in layer_configs:
+        members = tuple(band for band in bands if float(band) in config.values)
+        if members:
+            groups.append(members)
+    return tuple(groups)
+
+
 def create_vrts_for_year(
     references: Sequence[str],
     year: int,
@@ -364,6 +382,9 @@ def classify_references_for_year(
                 minimum_confidence=minimum_confidence,
                 output_path=class_tiff_path,
                 overwrite=overwrite,
+                band_groups=band_groups_for_layers(
+                    selected_bands, selected_layer_configs
+                ),
             )
             logger.info(
                 "[%s/%s] Class TIFF: %s",

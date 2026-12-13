@@ -122,12 +122,15 @@ uv run create-single-tiff-vrt `
 
 uv run classify-vrt-bands C:\data\raster_60H_20_1_9.vrt `
   --bands 1 2 4 5 6 7 `
+  --group 1 7 `
   --minimum-confidence 130
 ```
 
 This writes **raster\_60H\_20\_1\_9-class.tif**, where each pixel holds the
-number of its highest-scoring band. A pixel is **0** when that score is below
-the minimum confidence, and **255** where the source has nodata.
+number of its highest-scoring band. **--group 1 7** scores bands 1 and 7
+together, as one class (primary forest). A pixel is **0** when the winning
+score is below the minimum confidence, and **255** where the source has
+nodata.
 
 ### Merge, smooth and reproject polygons
 

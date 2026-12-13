@@ -19,10 +19,14 @@ tile found in both years it:
 
 1. Reads the tile's two years together, one 512 × 512 block at a time.
 2. Classifies each year in memory, the same way **classify-and-export** does:
-   each cell takes the class of its highest-scoring band, if that score is at
-   least the minimum confidence.
-3. Maps each class to its layer in **forest\_typology\_layers.yml**, such as
-   **plantation\_forest** or **other\_land**.
+   each cell takes the layer in **forest\_typology\_layers.yml** with the
+   highest score, such as **plantation\_forest** or **other\_land**, if that
+   score is at least the minimum confidence. A layer with more than one band
+   scores the sum of its bands: **primary\_forest** is band **1** (mature) plus
+   band **7** (regrowing). The bands are class probabilities, so this is how
+   they combine, and a change between mature and regrowing primary forest is
+   not counted as change.
+3. Maps each cell to its layer code.
 4. Compares the two years for the selected layer and writes:
    - a **change raster**: was the cell gained, lost or unchanged?
    - a **transition raster**: for gained and lost cells, which layer did it
@@ -265,8 +269,8 @@ A cell counts as nodata, and is left out of the change and transition rasters,
 when in either year:
 
 - the source raster has nodata (**255**), or
-- its best score is below **--minimum-confidence** (default **130**), so the
-  class is uncertain, or
+- its best layer score is below **--minimum-confidence** (default **130**), so
+  the class is uncertain, or
 - its class is not in any layer in the layers file.
 
 Leaving uncertain cells out means a low-confidence classification in one year

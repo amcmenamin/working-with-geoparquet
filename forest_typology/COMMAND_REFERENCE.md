@@ -123,6 +123,7 @@ highest-scoring band to a single-band **uint8** GeoTIFF.
 | **vrt** (positional) | required | Source VRT |
 | **--bands** | required | One-based band numbers to compare |
 | **--minimum-confidence** | none | Pixels whose best score is below this become **0** |
+| **--group** | none | Bands scored together, such as **--group 1 7**. Repeat for more groups |
 | **--output** | **\<source\>-class.tif** beside the VRT | Output TIFF |
 | **--overwrite** | off | Replace an existing output |
 
@@ -134,8 +135,14 @@ Output values:
 
 Ties go to the band listed first in **--bands**.
 
+A **--group** competes with the sum of its bands' scores, and the minimum
+confidence applies to that sum. Where the group wins, the output is its
+highest-scoring band. **classify-and-export** and **identify-areas-of-change**
+group bands by layer automatically, so **primary\_forest** scores band 1 plus
+band 7.
+
 ```powershell
-uv run classify-vrt-bands C:\data\source.vrt --bands 1 2 4 5 6 7 --minimum-confidence 130
+uv run classify-vrt-bands C:\data\source.vrt --bands 1 2 4 5 6 7 --group 1 7 --minimum-confidence 130
 ```
 
 ---
@@ -159,6 +166,9 @@ to one GeoPackage per map sheet. See **USER\_GUIDE.md** step 1.
 | **--layers-path** | **src/forest\_typology/config/forest\_typology\_layers.yml** | Layer names and class values to export |
 | **--keep-class-tiffs** | off | Keep the intermediate **\<tile\>-class.tif** files |
 | **--overwrite** | off | Rebuild class TIFFs and replace layers that already exist |
+
+Bands are scored by layer: a layer with more than one value, such as
+**primary\_forest** (**1 7**), competes with the sum of those bands' scores.
 
 Outputs are **raster\_\<map-sheet\>\_\<year\>.gpkg**, **\<tile\>.vrt** and
 **classify\_and\_export\_forest\_typology\_\<year\>.log**. Existing VRTs and class

@@ -4,6 +4,12 @@ For every pixel, the utility compares only the requested one-based source band
 numbers. The winning source band number becomes the output class value. Ties
 are resolved in favor of the first tied band supplied to ``--bands``.
 
+Bands that describe one class can be grouped with ``--group``, such as
+``--group 1 7``. A group competes with the sum of its bands' scores, and the
+minimum confidence applies to that sum; where the group wins, the output is
+its highest-scoring band. Scores that are class probabilities, as in the
+Forest Typology rasters, add up correctly this way.
+
 Output values have these meanings:
 
 * ``1`` to ``254``: winning source band number
@@ -16,7 +22,7 @@ GeoTIFF. Its default name is ``<source>-class.tif`` beside the VRT.
 Example::
 
     uv run classify-vrt-bands C:\\data\\source.vrt ^
-      --bands 1 2 4 5 6 7 --minimum-confidence 100
+      --bands 1 2 4 5 6 7 --group 1 7 --minimum-confidence 130
 """
 
 from __future__ import annotations
@@ -57,20 +63,68 @@ def rasterio_options() -> dict[str, str]:
     return options
 
 
+def band_group_indices(
+    bands: Sequence[int],
+    band_groups: Sequence[Sequence[int]],
+) -> tuple[np.ndarray, ...]:
+    """Positions in ``bands`` of each group's bands, for ``classify_scores``.
+
+    Selected bands that are in no group form a group of their own.
+    """
+    positions = {band: index for index, band in enumerate(bands)}
+    grouped: set[int] = set()
+    groups: list[np.ndarray] = []
+    for group in band_groups:
+        members = tuple(dict.fromkeys(group))
+        if not members:
+            continue
+        unknown = [band for band in members if band not in positions]
+        if unknown:
+            raise ValueError(
+                f"Grouped bands are not selected: {', '.join(map(str, unknown))}"
+            )
+        repeated = [band for band in members if band in grouped]
+        if repeated:
+            raise ValueError(
+                f"Bands are in more than one group: {', '.join(map(str, repeated))}"
+            )
+        grouped.update(members)
+        groups.append(np.array([positions[band] for band in members]))
+    groups.extend(
+        np.array([positions[band]]) for band in bands if band not in grouped
+    )
+    return tuple(groups)
+
+
 def classify_scores(
     scores: np.ndarray,
     class_values: np.ndarray,
     minimum_confidence: float | None,
+    groups: Sequence[np.ndarray] | None = None,
 ) -> np.ndarray:
     """Classify a ``(bands, rows, cols)`` score block in memory.
 
     ``class_values[i]`` is the class written where band ``i`` of ``scores``
-    wins. Returns a ``uint8`` array using the module's class value meanings.
+    wins. With ``groups`` (from ``band_group_indices``), each group competes
+    with the sum of its scores and the winning group's highest-scoring band is
+    written; the minimum confidence applies to the group sum. Returns a
+    ``uint8`` array using the module's class value meanings.
     """
     nodata = (scores == NODATA_VALUE).any(axis=0)
-    classes = class_values[scores.argmax(axis=0)]
+    if groups is None:
+        winner = scores.argmax(axis=0)
+        top = scores.max(axis=0)
+    else:
+        band_scores = scores.astype(np.int32)
+        group_scores = np.empty_like(band_scores)
+        for group in groups:
+            group_scores[group] = band_scores[group].sum(axis=0)
+        # Highest group sum first, then the highest band within that group.
+        winner = (group_scores * 256 + band_scores).argmax(axis=0)
+        top = np.take_along_axis(group_scores, winner[np.newaxis], axis=0)[0]
+    classes = class_values[winner]
     if minimum_confidence is not None:
-        classes[scores.max(axis=0) < minimum_confidence] = UNCERTAIN_VALUE
+        classes[top < minimum_confidence] = UNCERTAIN_VALUE
     classes[nodata] = NODATA_VALUE
     return classes
 
@@ -82,11 +136,14 @@ def classify_vrt_bands(
     minimum_confidence: float | None = None,
     output_path: str | Path | None = None,
     overwrite: bool = False,
+    band_groups: Sequence[Sequence[int]] | None = None,
 ) -> ClassificationResult:
     """Write each pixel's highest-scoring selected band number as its class.
 
-    ``minimum_confidence=None`` disables uncertain class ``0``. Existing output
-    is protected unless ``overwrite`` is true.
+    ``band_groups`` lists bands whose scores are added together before the
+    winner is chosen, such as ``[(1, 7)]``. ``minimum_confidence=None``
+    disables uncertain class ``0``. Existing output is protected unless
+    ``overwrite`` is true.
     """
     source = Path(source_path)
     if not source.is_file():
@@ -139,6 +196,11 @@ def classify_vrt_bands(
                 "compress": "deflate",
             }
             class_values = np.asarray(selected_bands, dtype=np.uint8)
+            groups = (
+                band_group_indices(selected_bands, band_groups)
+                if band_groups
+                else None
+            )
 
             with TemporaryDirectory(
                 prefix="vrt-classification-",
@@ -149,7 +211,7 @@ def classify_vrt_bands(
                     for _, window in dataset.block_windows(selected_bands[0]):
                         scores = dataset.read(selected_bands, window=window)
                         classes = classify_scores(
-                            scores, class_values, minimum_confidence
+                            scores, class_values, minimum_confidence, groups
                         )
                         destination.write(classes, 1, window=window)
 
@@ -162,6 +224,14 @@ def classify_vrt_bands(
                             str(band) for band in selected_bands
                         ),
                         uncertain_value=UNCERTAIN_VALUE,
+                        band_groups=(
+                            " ".join(
+                                "+".join(str(band) for band in group)
+                                for group in band_groups
+                            )
+                            if band_groups
+                            else "none"
+                        ),
                         minimum_confidence=(
                             minimum_confidence
                             if minimum_confidence is not None
@@ -202,6 +272,18 @@ def _parser() -> argparse.ArgumentParser:
         help="Output TIFF; defaults to <source>-class.tif.",
     )
     parser.add_argument(
+        "--group",
+        dest="groups",
+        type=int,
+        nargs="+",
+        action="append",
+        metavar="BAND",
+        help=(
+            "Bands whose scores are added together before the winner is "
+            "chosen, such as --group 1 7. Repeat for more groups."
+        ),
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Replace an existing output TIFF.",
@@ -218,6 +300,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             minimum_confidence=arguments.minimum_confidence,
             output_path=arguments.output,
             overwrite=arguments.overwrite,
+            band_groups=arguments.groups,
         )
     except (FileNotFoundError, FileExistsError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
