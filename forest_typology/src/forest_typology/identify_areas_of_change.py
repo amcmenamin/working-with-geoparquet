@@ -1,6 +1,7 @@
 """Identify cells where one forest typology layer changes between two years.
 
-Workflow for a pair of VRTs that cover the same tile in two years. Both VRTs
+Workflow for a pair of rasters (local VRTs or HTTPS TIFF URLs) that cover
+the same tile in two years. Both rasters
 are read together, one block at a time, and classified in memory with the
 same bands and confidence used by ``classify-and-export``. Each class value is
 mapped to its layer in ``config/forest_typology_layers.yml``; a layer's
@@ -44,6 +45,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlparse
 
 import numpy as np
 import rasterio
@@ -60,6 +62,7 @@ from src.raster.classify_vrt_bands import (
     classify_scores,
     rasterio_options,
 )
+from src.raster.create_single_tiff_vrt import create_vrt
 
 
 logger = logging.getLogger(__name__)
@@ -74,6 +77,11 @@ MAX_LAYERS = 9
 GAINED = 1
 UNCHANGED = 0
 LOST = -1
+# Retry transient HTTP failures when sources are read over the network.
+HTTP_OPTIONS = {
+    "GDAL_HTTP_MAX_RETRY": "5",
+    "GDAL_HTTP_RETRY_DELAY": "2",
+}
 TRANSITIONS_CSV_FIELDS = (
     "code",
     "direction",
@@ -210,8 +218,8 @@ def compare_layer_codes(
 
 
 def identify_areas_of_change(
-    year1_vrt: str | Path,
-    year2_vrt: str | Path,
+    year1_source: str | Path,
+    year2_source: str | Path,
     year1: int,
     year2: int,
     output_folder: str | Path,
@@ -222,20 +230,24 @@ def identify_areas_of_change(
     bands: Sequence[int] = DEFAULT_BANDS,
     minimum_confidence: float = DEFAULT_MINIMUM_CONFIDENCE,
     keep_intermediate: bool = False,
+    tile: str | None = None,
 ) -> ChangeResult:
     """Classify both years in memory and write the change outputs.
 
-    Existing outputs are replaced: they are quick to rebuild.
+    Each source is a local VRT or TIFF path, or an HTTP(S) TIFF URL that is
+    read directly. ``tile`` names the outputs; it defaults to the year 1
+    source's file stem. Existing outputs are replaced: they are quick to
+    rebuild.
     """
     if year1 == year2:
         raise ValueError("year1 and year2 must differ")
     selected_bands = tuple(bands)
     if not selected_bands:
         raise ValueError("At least one band must be selected")
-    vrts = (Path(year1_vrt), Path(year2_vrt))
-    for vrt in vrts:
-        if not vrt.is_file():
-            raise FileNotFoundError(f"VRT file not found: {vrt}")
+    vrts = (_source(year1_source), _source(year2_source))
+    tile_name = tile or source_stem(vrts[0])
+    if not tile_name:
+        raise ValueError(f"Cannot determine tile name from {year1_source}")
 
     configs = tuple(layer_configs)
     lookup = layer_code_lookup(configs)
@@ -245,7 +257,7 @@ def identify_areas_of_change(
 
     destination = Path(output_folder)
     destination.mkdir(parents=True, exist_ok=True)
-    paths = tile_output_paths(destination, vrts[0].stem, layer_name, year1, year2)
+    paths = tile_output_paths(destination, tile_name, layer_name, year1, year2)
     change_path = paths.change
     transition_path = paths.transition
     csv_path = paths.transitions_csv
@@ -256,7 +268,18 @@ def identify_areas_of_change(
     change_nodata = 0
     transition_counts = np.zeros(100, dtype=np.int64)
 
-    with rasterio.Env(**rasterio_options()), ExitStack() as stack:
+    with rasterio.Env(**rasterio_options(), **HTTP_OPTIONS), ExitStack() as stack:
+        # GDAL reads these band-interleaved TIFFs far faster through a VRT
+        # than when opened directly by URL (about 5 s against 90 s a tile),
+        # so a URL source is read through a throwaway local VRT.
+        if any(is_url(vrt) for vrt in vrts):
+            scratch = Path(stack.enter_context(TemporaryDirectory(prefix="change-vrt-")))
+            vrts = tuple(
+                create_vrt(vrt, scratch / f"year{index}_{source_stem(vrt)}.vrt")
+                if is_url(vrt)
+                else vrt
+                for index, vrt in enumerate(vrts, start=1)
+            )
         sources = [stack.enter_context(rasterio.open(vrt)) for vrt in vrts]
         _require_same_grid(*sources)
         for source in sources:
@@ -393,6 +416,31 @@ def write_transitions_csv(
                     ]
                 )
     return output
+
+
+def is_url(source: str | Path) -> bool:
+    """Return whether ``source`` is an HTTP(S) URL rather than a local path."""
+    return isinstance(source, str) and urlparse(source).scheme.lower() in {
+        "http",
+        "https",
+    }
+
+
+def source_stem(source: str | Path) -> str:
+    """File stem of a local path or URL: ``.../raster_59G_20_11_12.tif`` gives
+    ``raster_59G_20_11_12``."""
+    if is_url(source):
+        return Path(urlparse(str(source)).path).stem
+    return Path(source).stem
+
+
+def _source(source: str | Path) -> str | Path:
+    if is_url(source):
+        return str(source)
+    path = Path(source)
+    if not path.is_file():
+        raise FileNotFoundError(f"Raster source not found: {path}")
+    return path
 
 
 def _require_same_grid(first, second) -> None:

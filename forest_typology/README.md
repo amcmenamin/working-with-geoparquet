@@ -153,15 +153,18 @@ uv run reproject-geopackage `
 
 ```powershell
 uv run identify-areas-of-change `
-  --year1-folder C:\Data\forests\forest-typology-2017 `
-  --year2-folder C:\Data\forests\forest-typology-2025 `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --year1 2017 --year2 2025 `
+  --bbox 176.0 -39.0 177.0 -38.0 `
   --output-folder C:\Data\forests\change-2017-2025
 ```
 
-For every tile VRT found in both folders, this writes a change raster (gained
+For every tile in both years whose footprint intersects the WGS84 box, this
+writes a change raster (gained
 or lost plantation forest), a transition raster (what it changed from or to)
-and a CSV of areas. See **CHANGE\_DETECTION\_GUIDE.md**.
+and a CSV of areas. Tiles can also come from two folders of VRTs, and
+**--aoi-path** selects them with a vector file instead of a box. See
+**CHANGE\_DETECTION\_GUIDE.md**.
 
 See **USER\_GUIDE.md** for how these fit into the Forest Typology workflow, and
 **COMMAND\_REFERENCE.md** for all options.

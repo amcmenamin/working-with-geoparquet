@@ -135,13 +135,18 @@ logging, timing. The processing is in
 | **create\_vrts\_for\_year()** | Create VRTs only, without classifying |
 
 **run\_identify\_areas\_of\_change.py** is the entry point for
-**identify-areas-of-change**: it pairs VRTs by name across two year folders,
+**identify-areas-of-change**. It builds **TilePair**s with
+**pairs\_from\_catalog()** (STAC GeoParquet: pairs by **forty:tile\_id**, keeps
+the WGS84 footprint and flags differing **proj:** grids) or
+**pairs\_from\_folders()** (VRTs by name), filters them with
+**load\_area\_of\_interest()** and **select\_intersecting()** (footprint
+intersects the area; folder footprints come from **raster\_footprint()**),
 skips finished tiles, logs per-tile failures and writes the combined CSV. The
 processing for one tile is in **identify\_areas\_of\_change.py**:
 
 | Function | Purpose |
 | --- | --- |
-| **identify\_areas\_of\_change()** | Read both VRTs block by block, classify in memory, write the change and transition rasters and the tile CSV |
+| **identify\_areas\_of\_change()** | Read both sources block by block, classify in memory, write the change and transition rasters and the tile CSV. A URL source is read through a temporary VRT: GDAL reads these TIFFs about 15 times faster that way |
 | **layer\_code\_lookup()** | 256-entry array mapping each class value to its layer code |
 | **compare\_layer\_codes()** | Masks, change and transition arrays for one block |
 | **tile\_output\_paths()** | Output file names for a tile, layer and pair of years |
@@ -272,7 +277,7 @@ uv run pytest
 | **test\_classify\_and\_export\_forest\_typology.py** | **forest\_typology** processing and **run\_classify\_and\_export** |
 | **test\_add\_forest\_class\_name.py** | **add\_forest\_class\_name** |
 | **test\_identify\_areas\_of\_change.py** | **identify\_areas\_of\_change** |
-| **test\_run\_identify\_areas\_of\_change.py** | **run\_identify\_areas\_of\_change**: pairing, skip, failures, combined CSV |
+| **test\_run\_identify\_areas\_of\_change.py** | **run\_identify\_areas\_of\_change**: folder and catalog pairing, grid check, bbox and AOI selection, skip, failures, combined CSV |
 | **test\_split\_polygon\_scripts.py** | **merge\_polygons**, **smooth\_polygons**, **crs**, folder merge |
 | **test\_merge\_and\_smooth\_polygons.py** | Merge and smooth used together |
 | **test\_reproject\_geopackage.py** | **reproject\_geopackage** |

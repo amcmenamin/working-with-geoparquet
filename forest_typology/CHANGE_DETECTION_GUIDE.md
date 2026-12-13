@@ -15,9 +15,9 @@ using them in downstream analysis.
 ## Overview
 
 One command, **identify-areas-of-change**, does the whole process. For each
-tile found in both year folders it:
+tile found in both years it:
 
-1. Reads the two VRTs together, one 512 × 512 block at a time.
+1. Reads the tile's two years together, one 512 × 512 block at a time.
 2. Classifies each year in memory, the same way **classify-and-export** does:
    each cell takes the class of its highest-scoring band, if that score is at
    least the minimum confidence.
@@ -44,26 +44,50 @@ uv sync
 The examples use PowerShell line continuation (**`**). Use **^** in Command
 Prompt or **\\** in Linux shells.
 
-### Inputs: a folder of VRTs for each year
+### Inputs: a catalog, or a folder of VRTs for each year
 
-You need one folder of tile VRTs for each year. Step 1 of **USER\_GUIDE.md**
-(**classify-and-export**) leaves exactly this: a **\<tile\>.vrt** for every
-tile in **C:\\Data\\forests\\forest-typology-\<year\>**. Each VRT points at the
-source TIFF on Source Cooperative, so the rasters are read over HTTPS.
+The tiles to compare come from one of two places.
 
-Tiles are paired by file name. **raster\_59G\_20\_11\_12.vrt** in the 2017
-folder is compared with **raster\_59G\_20\_11\_12.vrt** in the 2025 folder. Other
-files in the folders, such as GeoPackages and logs, are ignored, and so are
-subfolders.
+**A STAC catalog GeoParquet** (**--catalog-path**), such as the
+**items.parquet** described in **USER\_GUIDE.md**. The catalog lists every
+tile for every year from 2017 to 2025, so any two years can be compared. For
+each year the command reads:
 
-Both VRTs of a pair must cover the same grid: the same coordinate system,
-origin, cell size and dimensions. ForTy tiles do. A pair that does not is
-reported as failed.
+| Catalog field | Used for |
+| --- | --- |
+| **forty:year** | Selecting the two years |
+| **forty:tile\_id** | Pairing the years, such as **raster\_59G\_20\_11\_12** |
+| **assets.data.href** | The TIFF URL on Source Cooperative |
+| **assets.data.proj:code**, **proj:shape**, **proj:transform** | Checking that both years share a grid before anything is read |
+| **geometry** | The tile footprint, for **--bbox** and **--aoi-path** |
 
-Reading the tile list from a STAC GeoParquet catalog, as **classify-and-export**
-does, is planned.
+Catalog URLs must use HTTPS on **data.source.coop**; add other hosts with
+**--allowed-host**. Each TIFF is read through a temporary local VRT, which
+GDAL reads far faster than the URL itself.
+
+**Two folders of VRTs** (**--year1-folder** and **--year2-folder**). Step 1 of
+**USER\_GUIDE.md** (**classify-and-export**) leaves a **\<tile\>.vrt** for
+every tile in **C:\\Data\\forests\\forest-typology-\<year\>**. Tiles are paired
+by file name: **raster\_59G\_20\_11\_12.vrt** in the 2017 folder is compared
+with **raster\_59G\_20\_11\_12.vrt** in the 2025 folder. Other files and
+subfolders are ignored.
+
+Either way, both rasters of a pair must cover the same grid: the same
+coordinate system, origin, cell size and dimensions. ForTy tiles do. A pair
+that does not is reported as failed.
 
 ## Run it
+
+From the catalog:
+
+```powershell
+uv run identify-areas-of-change `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --year1 2017 --year2 2025 `
+  --output-folder C:\Data\forests\change-2017-2025
+```
+
+From folders of VRTs:
 
 ```powershell
 uv run identify-areas-of-change `
@@ -76,22 +100,56 @@ uv run identify-areas-of-change `
 **--year1** is the earlier year. Change is always measured as year 2 minus
 year 1.
 
-To try a few tiles first, select them with **--pattern**:
-
-```powershell
-uv run identify-areas-of-change `
-  --year1-folder C:\Data\forests\forest-typology-2017 `
-  --year2-folder C:\Data\forests\forest-typology-2025 `
-  --year1 2017 --year2 2025 `
-  --output-folder C:\Data\forests\change-2017-2025 `
-  --pattern raster_59G_20_11_12.vrt
-```
-
-**--pattern** takes wildcards, such as **raster\_59G\_\*.vrt** for one map sheet.
+Each tile takes 6 to 12 seconds, most of it reading the source over HTTPS.
+The 371 New Zealand mainland tiles take about 40 minutes or more.
 
 To track a different layer, pass its name from **forest\_typology\_layers.yml**,
 such as **--layer natural\_regen\_forest**. Output names include the layer, so
 several layers can share an output folder.
+
+## Choosing tiles
+
+By default every tile found in both years is processed. To limit the run to an
+area, give one of:
+
+- **--bbox MINX MINY MAXX MAXY**: a box in WGS84 longitude and latitude
+  (EPSG:4326), west, south, east, north. Use negative latitudes for New
+  Zealand.
+- **--aoi-path**: a vector file, such as a GeoPackage, shapefile or GeoJSON, in
+  any coordinate system. All its features are used together. For a GeoPackage
+  with several layers, name one with **--aoi-layer**.
+
+```powershell
+uv run identify-areas-of-change `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --year1 2017 --year2 2025 `
+  --bbox 176.0 -39.0 177.0 -38.0 `
+  --output-folder C:\Data\forests\change-2017-2025
+```
+
+That box, around the central North Island, selects 16 tiles.
+
+A tile is selected when its footprint **intersects** the area: it overlaps
+the area, lies inside it, contains it, or touches its edge. This is the normal
+rule for choosing tiles or scenes to cover an area, and the one STAC APIs use
+for their **intersects** search. The alternatives leave gaps:
+
+| Rule | Selects a tile when | Result |
+| --- | --- | --- |
+| **intersects** (used) | Any part of the tile is in the area | Full cover; edge tiles are included |
+| **within** | The whole tile is inside the area | Edge tiles are dropped, leaving a gap around the area's boundary |
+| **contains** | The tile contains the whole area | Only works for an area smaller than one tile |
+
+Selected tiles are processed whole, so outputs extend beyond the area. Clip
+the outputs or the CSV totals to the area afterwards if you need figures for
+the area alone.
+
+Footprints come from the catalog's geometry, or in folder mode from each VRT's
+header, converted to WGS84. Reading the headers needs no download.
+
+**--pattern** selects tiles by name instead, or as well, with wildcards, such
+as **--pattern raster\_59G\_\*** for one map sheet or **--pattern
+raster\_59G\_20\_11\_12** for one tile.
 
 ## Outputs
 
@@ -218,7 +276,8 @@ is not counted as change.
 
 - A tile whose change raster, transition raster and CSV all exist is skipped,
   so an interrupted run can be started again with the same command. The
-  combined CSV and totals still include the skipped tiles.
+  combined CSV and totals include skipped tiles, but only those selected for
+  this run.
 - After changing **--bands**, **--minimum-confidence** or the layers file, add
   **--overwrite** to rebuild every tile.
 - A tile that fails, for example because the source could not be read, is

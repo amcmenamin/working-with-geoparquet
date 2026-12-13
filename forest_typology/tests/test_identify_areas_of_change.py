@@ -19,6 +19,7 @@ from src.forest_typology.identify_areas_of_change import (
     layer_code,
     layer_code_lookup,
 )
+from src.raster.classify_vrt_bands import rasterio_options
 from src.raster.create_single_tiff_vrt import create_vrt
 
 
@@ -37,6 +38,7 @@ def _write_year(
     winners: np.ndarray,
     transform=None,
     name: str = "raster_59G_20_11_12",
+    crs: str | None = None,
 ) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     scores = np.full((7, *winners.shape), 10, dtype=np.uint8)
@@ -47,7 +49,7 @@ def _write_year(
         elif winner:
             scores[winner - 1, row, col] = 200
     source = folder / f"{name}.tif"
-    with rasterio.open(
+    with rasterio.Env(**rasterio_options()), rasterio.open(
         source,
         "w",
         driver="GTiff",
@@ -55,6 +57,7 @@ def _write_year(
         width=winners.shape[1],
         count=7,
         dtype="uint8",
+        crs=crs,
         transform=transform or from_origin(550880, 5175200, 10, 10),
     ) as dataset:
         dataset.write(scores)

@@ -1,7 +1,19 @@
 """Find where a forest typology layer changed between two years, tile by tile.
 
-Pairs the VRT files in ``--year1-folder`` and ``--year2-folder`` by file name
-and, for each pair, writes a change raster, a transition raster and a
+Tiles come from one of two sources:
+
+* ``--catalog-path``: a STAC catalog GeoParquet. Items for ``--year1`` and
+  ``--year2`` are paired by tile ID and their TIFF URLs are read directly
+  over HTTPS. Pairs whose catalog grids (``proj:code``, ``proj:shape``,
+  ``proj:transform``) differ are reported as failed without being read.
+* ``--year1-folder`` and ``--year2-folder``: folders of VRTs, paired by file
+  name.
+
+``--bbox`` (WGS84 longitude and latitude) or ``--aoi-path`` (any vector file)
+limits the run to tiles whose footprint intersects that area. Whole tiles are
+processed; they are not clipped to the area.
+
+For each pair the run writes a change raster, a transition raster and a
 transitions CSV for one layer (default ``plantation_forest``). A combined
 ``all_tiles_<layer>_transitions_<year1>_<year2>.csv`` lists every tile's
 transitions, and the log ends with totals across all tiles.
@@ -13,9 +25,9 @@ and the run moves on; the exit code is 1 if any tile failed.
 Example::
 
     uv run identify-areas-of-change ^
-      --year1-folder C:\\Data\\forests\\forest-typology-2017 ^
-      --year2-folder C:\\Data\\forests\\forest-typology-2025 ^
+      --catalog-path C:\\Data\\forests\\catalog\\nz_mainland\\forest-typology-catalogs-source_coop\\items.parquet ^
       --year1 2017 --year2 2025 ^
+      --bbox 176.0 -39.0 177.0 -38.0 ^
       --output-folder C:\\Data\\forests\\change-2017-2025
 """
 
@@ -23,14 +35,25 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import sys
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from fnmatch import fnmatch
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import perf_counter
+
+import geopandas as gpd
+import pandas as pd
+import pyarrow.parquet as pq
+import rasterio
+from rasterio.warp import transform_bounds
+from shapely.geometry import box
+from shapely.geometry.base import BaseGeometry
 
 from src.common.logging_utils import close_logging, configure_logging
 from src.forest_typology.add_forest_class_name import (
@@ -38,10 +61,14 @@ from src.forest_typology.add_forest_class_name import (
     load_class_names,
 )
 from src.forest_typology.classify_and_export_forest_typology import (
+    DEFAULT_ALLOWED_HOSTS,
     DEFAULT_BANDS,
+    DEFAULT_CATALOG_HREF_FIELD,
+    DEFAULT_CATALOG_YEAR_FIELD,
     DEFAULT_LAYERS_PATH,
     DEFAULT_MINIMUM_CONFIDENCE,
     load_layer_configs,
+    validate_references,
 )
 from src.forest_typology.identify_areas_of_change import (
     DEFAULT_LAYER,
@@ -50,36 +77,236 @@ from src.forest_typology.identify_areas_of_change import (
     layer_code,
     layer_code_lookup,
     logger,
+    source_stem,
     tile_output_paths,
 )
+from src.raster.classify_vrt_bands import rasterio_options
 
 
-DEFAULT_PATTERN = "*.vrt"
+DEFAULT_PATTERN = "*"
+DEFAULT_CATALOG_TILE_FIELD = "forty:tile_id"
+WGS84 = "EPSG:4326"
 
 
-def pair_vrts(
+@dataclass(frozen=True)
+class TilePair:
+    """The two sources for one tile, and what is known about them up front."""
+
+    tile: str
+    year1_source: str | Path
+    year2_source: str | Path
+    footprint: BaseGeometry | None = None  # WGS84
+    grid_mismatch: str | None = None
+
+
+@dataclass(frozen=True)
+class TilePairs:
+    """Paired tiles, and tiles found in only one year."""
+
+    pairs: list[TilePair]
+    only_year1: list[str]
+    only_year2: list[str]
+
+
+def _tile_pattern(pattern: str) -> str:
+    """Accept ``raster_59G_*`` or the older ``raster_59G_*.vrt`` form."""
+    return pattern[:-4] if pattern.lower().endswith(".vrt") else pattern
+
+
+def pairs_from_folders(
     year1_folder: str | Path,
     year2_folder: str | Path,
     pattern: str = DEFAULT_PATTERN,
-) -> tuple[list[tuple[Path, Path]], list[Path], list[Path]]:
-    """Pair VRTs with the same name in both folders.
-
-    Returns the pairs sorted by name, then the VRTs found only in year 1 and
-    only in year 2.
-    """
+) -> TilePairs:
+    """Pair VRTs with the same file name in both folders, sorted by name."""
     folders = (Path(year1_folder), Path(year2_folder))
     for folder in folders:
         if not folder.is_dir():
             raise FileNotFoundError(f"Folder not found: {folder}")
+    tile_pattern = _tile_pattern(pattern)
     found = [
-        {path.name: path for path in folder.glob(pattern) if path.suffix.lower() == ".vrt"}
+        {
+            path.stem: path
+            for path in folder.iterdir()
+            if path.is_file()
+            and path.suffix.lower() == ".vrt"
+            and fnmatch(path.stem, tile_pattern)
+        }
         for folder in folders
     ]
-    shared = sorted(found[0].keys() & found[1].keys())
-    pairs = [(found[0][name], found[1][name]) for name in shared]
-    only1 = [found[0][name] for name in sorted(found[0].keys() - found[1].keys())]
-    only2 = [found[1][name] for name in sorted(found[1].keys() - found[0].keys())]
-    return pairs, only1, only2
+    return _pair(found[0], found[1], lambda tile, a, b: TilePair(tile, a, b))
+
+
+def pairs_from_catalog(
+    catalog_path: str | Path,
+    year1: int,
+    year2: int,
+    *,
+    pattern: str = DEFAULT_PATTERN,
+    year_field: str = DEFAULT_CATALOG_YEAR_FIELD,
+    href_field: str = DEFAULT_CATALOG_HREF_FIELD,
+    tile_field: str = DEFAULT_CATALOG_TILE_FIELD,
+) -> TilePairs:
+    """Pair one catalog item per tile for each year, with footprint and grid.
+
+    The tile is ``tile_field`` when the catalog has it, else the TIFF file
+    stem. Footprints are in WGS84.
+    """
+    path = Path(catalog_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Catalog GeoParquet not found: {path}")
+    schema = pq.ParquetFile(path).schema_arrow
+    missing = [field for field in (year_field, href_field) if field not in schema.names]
+    if missing:
+        raise ValueError(
+            f"Catalog {path} is missing field(s): {', '.join(missing)}. "
+            f"Available fields: {', '.join(schema.names)}"
+        )
+    geometry_field = _primary_geometry_column(schema.metadata)
+    columns = [year_field, href_field]
+    if tile_field in schema.names:
+        columns.append(tile_field)
+    if geometry_field:
+        catalog = gpd.read_parquet(path, columns=[*columns, geometry_field])
+        if catalog.crs is not None and not catalog.crs.equals(WGS84):
+            catalog = catalog.to_crs(WGS84)
+    else:
+        catalog = pd.read_parquet(path, columns=columns)
+
+    years = pd.to_numeric(catalog[year_field], errors="coerce")
+    tile_pattern = _tile_pattern(pattern)
+    items: list[dict[str, tuple]] = [{}, {}]
+    for year, found in zip((year1, year2), items):
+        selected = catalog[years == year]
+        if selected.empty:
+            available = ", ".join(
+                str(int(value)) for value in sorted(years.dropna().unique())
+            )
+            raise ValueError(
+                f"Year {year} is not present in {path}. Available years: "
+                f"{available or '(none)'}"
+            )
+        for _, row in selected.iterrows():
+            href = _asset_href(row[href_field], href_field)
+            tile = (
+                str(row[tile_field])
+                if tile_field in selected.columns and pd.notna(row[tile_field])
+                else source_stem(href)
+            )
+            if not fnmatch(tile, tile_pattern):
+                continue
+            if tile in found:
+                raise ValueError(f"Catalog has more than one {year} item for {tile}")
+            footprint = row[geometry_field] if geometry_field else None
+            found[tile] = (href, _asset_grid(row[href_field]), footprint)
+
+    def build(tile: str, first: tuple, second: tuple) -> TilePair:
+        (href1, grid1, footprint), (href2, grid2, _) = first, second
+        mismatch = None
+        if grid1 is not None and grid2 is not None and grid1 != grid2:
+            mismatch = f"catalog grids differ: {grid1} and {grid2}"
+        return TilePair(tile, href1, href2, footprint, mismatch)
+
+    return _pair(items[0], items[1], build)
+
+
+def _pair(first: Mapping, second: Mapping, build: Callable) -> TilePairs:
+    shared = sorted(first.keys() & second.keys())
+    return TilePairs(
+        pairs=[build(tile, first[tile], second[tile]) for tile in shared],
+        only_year1=sorted(first.keys() - second.keys()),
+        only_year2=sorted(second.keys() - first.keys()),
+    )
+
+
+def _primary_geometry_column(metadata: Mapping[bytes, bytes] | None) -> str | None:
+    if not metadata or b"geo" not in metadata:
+        return None
+    return json.loads(metadata[b"geo"]).get("primary_column")
+
+
+def _asset_href(value, field: str) -> str:
+    if isinstance(value, Mapping):
+        data = value.get("data")
+        href = data.get("href") if isinstance(data, Mapping) else None
+    else:
+        href = value
+    if not isinstance(href, str) or not href:
+        raise ValueError(f"Catalog field {field!r} must hold data.href or a URL")
+    return href
+
+
+def _asset_grid(value) -> tuple | None:
+    """``(proj:code, shape, transform)`` from a STAC data asset, if present."""
+    if not isinstance(value, Mapping) or not isinstance(value.get("data"), Mapping):
+        return None
+    data = value["data"]
+    try:
+        return (
+            str(data["proj:code"]),
+            tuple(int(item) for item in data["proj:shape"]),
+            tuple(float(item) for item in data["proj:transform"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def load_area_of_interest(
+    bbox: Sequence[float] | None = None,
+    aoi_path: str | Path | None = None,
+    aoi_layer: str | None = None,
+) -> BaseGeometry:
+    """Return the area of interest in WGS84 from a bbox or a vector file."""
+    if bbox is not None:
+        minx, miny, maxx, maxy = bbox
+        if not (-180 <= minx < maxx <= 180 and -90 <= miny < maxy <= 90):
+            raise ValueError(
+                "--bbox must be MINX MINY MAXX MAXY in WGS84 degrees, with "
+                f"min below max: {' '.join(f'{value:g}' for value in bbox)}"
+            )
+        return box(minx, miny, maxx, maxy)
+    if aoi_path is None:
+        raise ValueError("Give a bbox or an area-of-interest file")
+    path = Path(aoi_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Area-of-interest file not found: {path}")
+    frame = gpd.read_file(path, layer=aoi_layer)
+    if frame.empty:
+        raise ValueError(f"Area-of-interest file has no features: {path}")
+    if frame.crs is None:
+        raise ValueError(f"Area-of-interest file has no coordinate system: {path}")
+    area = frame.to_crs(WGS84).union_all()
+    if area.is_empty:
+        raise ValueError(f"Area-of-interest file has no geometry: {path}")
+    return area
+
+
+def raster_footprint(source: str | Path) -> BaseGeometry:
+    """A raster's bounds as a WGS84 polygon, read from its header only."""
+    with rasterio.Env(**rasterio_options()), rasterio.open(source) as dataset:
+        if dataset.crs is None:
+            raise ValueError(f"Raster has no coordinate system: {source}")
+        left, bottom, right, top = dataset.bounds
+        bounds = (min(left, right), min(bottom, top), max(left, right), max(bottom, top))
+        return box(*transform_bounds(dataset.crs, WGS84, *bounds, densify_pts=21))
+
+
+def select_intersecting(
+    pairs: Sequence[TilePair],
+    area: BaseGeometry,
+    footprint: Callable[[str | Path], BaseGeometry] = raster_footprint,
+) -> list[TilePair]:
+    """Keep the pairs whose footprint intersects ``area``.
+
+    Pairs without a footprint (folder mode) get one from their year 1 source.
+    """
+    selected = []
+    for pair in pairs:
+        if pair.footprint is None:
+            pair = replace(pair, footprint=footprint(pair.year1_source))
+        if pair.footprint.intersects(area):
+            selected.append(pair)
+    return selected
 
 
 def write_combined_csv(
@@ -138,17 +365,42 @@ def _parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
-        "--year1-folder",
-        type=Path,
-        required=True,
-        help="Folder of VRTs for the earlier year.",
+    source = parser.add_argument_group(
+        "tile source", "Give --catalog-path, or both --year1-folder and --year2-folder."
     )
-    parser.add_argument(
-        "--year2-folder",
+    source.add_argument(
+        "--catalog-path",
         type=Path,
-        required=True,
-        help="Folder of VRTs for the later year.",
+        help="STAC catalog GeoParquet listing the rasters, such as items.parquet.",
+    )
+    source.add_argument("--year1-folder", type=Path, help="Folder of VRTs for year 1.")
+    source.add_argument("--year2-folder", type=Path, help="Folder of VRTs for year 2.")
+    source.add_argument(
+        "--catalog-year-field",
+        default=DEFAULT_CATALOG_YEAR_FIELD,
+        help=f"Catalog year field (default: {DEFAULT_CATALOG_YEAR_FIELD}).",
+    )
+    source.add_argument(
+        "--catalog-href-field",
+        default=DEFAULT_CATALOG_HREF_FIELD,
+        help=f"Catalog TIFF URL field (default: {DEFAULT_CATALOG_HREF_FIELD}).",
+    )
+    source.add_argument(
+        "--catalog-tile-field",
+        default=DEFAULT_CATALOG_TILE_FIELD,
+        help=(
+            "Catalog tile ID field used to pair years; without it, the TIFF "
+            f"file name is used (default: {DEFAULT_CATALOG_TILE_FIELD})."
+        ),
+    )
+    source.add_argument(
+        "--allowed-host",
+        dest="allowed_hosts",
+        action="append",
+        help=(
+            "Host that catalog URLs may use, over HTTPS only; repeat for more "
+            f"than one (default: {', '.join(DEFAULT_ALLOWED_HOSTS)})."
+        ),
     )
     parser.add_argument("--year1", type=int, required=True, help="Earlier year.")
     parser.add_argument("--year2", type=int, required=True, help="Later year.")
@@ -158,14 +410,34 @@ def _parser() -> argparse.ArgumentParser:
         required=True,
         help="Folder for the change outputs and log.",
     )
-    parser.add_argument(
+
+    selection = parser.add_argument_group("tile selection")
+    area = selection.add_mutually_exclusive_group()
+    area.add_argument(
+        "--bbox",
+        type=float,
+        nargs=4,
+        metavar=("MINX", "MINY", "MAXX", "MAXY"),
+        help="Only tiles intersecting this WGS84 longitude/latitude box.",
+    )
+    area.add_argument(
+        "--aoi-path",
+        type=Path,
+        help="Only tiles intersecting the features in this vector file.",
+    )
+    selection.add_argument(
+        "--aoi-layer",
+        help="Layer to read from --aoi-path, such as a GeoPackage layer.",
+    )
+    selection.add_argument(
         "--pattern",
         default=DEFAULT_PATTERN,
         help=(
-            "File name pattern for the VRTs to process, such as "
-            f"raster_59G_*.vrt (default: {DEFAULT_PATTERN})."
+            "Only tiles whose name matches this pattern, such as raster_59G_* "
+            f"(default: {DEFAULT_PATTERN})."
         ),
     )
+
     parser.add_argument(
         "--layer",
         default=DEFAULT_LAYER,
@@ -209,6 +481,32 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _load_pairs(arguments: argparse.Namespace) -> TilePairs:
+    folders = (arguments.year1_folder, arguments.year2_folder)
+    if arguments.catalog_path is not None:
+        if any(folders):
+            raise ValueError("Give --catalog-path or the year folders, not both")
+        tiles = pairs_from_catalog(
+            arguments.catalog_path,
+            arguments.year1,
+            arguments.year2,
+            pattern=arguments.pattern,
+            year_field=arguments.catalog_year_field,
+            href_field=arguments.catalog_href_field,
+            tile_field=arguments.catalog_tile_field,
+        )
+        validate_references(
+            [source for pair in tiles.pairs for source in (pair.year1_source, pair.year2_source)],
+            arguments.allowed_hosts or DEFAULT_ALLOWED_HOSTS,
+        )
+        return tiles
+    if not all(folders):
+        raise ValueError(
+            "Give --catalog-path, or both --year1-folder and --year2-folder"
+        )
+    return pairs_from_folders(*folders, arguments.pattern)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     arguments = parser.parse_args(argv)
@@ -225,51 +523,81 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             if year1 == year2:
                 raise ValueError("--year1 and --year2 must differ")
+            if arguments.aoi_layer and arguments.aoi_path is None:
+                raise ValueError("--aoi-layer needs --aoi-path")
             layer_configs = load_layer_configs(arguments.layers_path)
             layer_code(layer_configs, layer_name)
             layer_code_lookup(layer_configs)
             class_names = load_class_names(arguments.classes_path)
-            pairs, only1, only2 = pair_vrts(
-                arguments.year1_folder, arguments.year2_folder, arguments.pattern
-            )
+            tiles = _load_pairs(arguments)
+            pairs = tiles.pairs
+            found_count = len(pairs)
+            area = None
+            if arguments.bbox is not None or arguments.aoi_path is not None:
+                area = load_area_of_interest(
+                    arguments.bbox, arguments.aoi_path, arguments.aoi_layer
+                )
+                pairs = select_intersecting(pairs, area)
             if not pairs:
                 raise ValueError(
-                    f"No VRTs matching {arguments.pattern!r} are in both "
-                    f"{arguments.year1_folder} and {arguments.year2_folder}"
+                    "No tile pairs to process: none are in both years"
+                    + (" and intersect the area of interest" if area is not None else "")
+                    + (
+                        f" and match {arguments.pattern!r}"
+                        if arguments.pattern != DEFAULT_PATTERN
+                        else ""
+                    )
                 )
         except (FileNotFoundError, ValueError) as error:
             logger.error("%s", error)
             parser.error(str(error))
 
         logger.info("Log file: %s", log_path)
-        logger.info("Year 1: %s (%s)", year1, arguments.year1_folder)
-        logger.info("Year 2: %s (%s)", year2, arguments.year2_folder)
+        if arguments.catalog_path is not None:
+            logger.info("Catalog: %s", arguments.catalog_path)
+        else:
+            logger.info("Year 1 folder: %s", arguments.year1_folder)
+            logger.info("Year 2 folder: %s", arguments.year2_folder)
+        logger.info("Years: %s -> %s", year1, year2)
         logger.info("Layer: %s", layer_name)
-        logger.info("Tile pairs: %s", len(pairs))
-        for path in only1:
-            logger.warning("No %s VRT for %s; skipped", year2, path.name)
-        for path in only2:
-            logger.warning("No %s VRT for %s; skipped", year1, path.name)
+        if area is not None:
+            logger.info(
+                "Area of interest: %s (WGS84 bounds %s)",
+                f"bbox {' '.join(f'{v:g}' for v in arguments.bbox)}"
+                if arguments.bbox is not None
+                else arguments.aoi_path,
+                ", ".join(f"{value:.4f}" for value in area.bounds),
+            )
+            logger.info("Tile pairs intersecting it: %s of %s", len(pairs), found_count)
+        else:
+            logger.info("Tile pairs: %s", len(pairs))
+        for tile in tiles.only_year1:
+            logger.warning("No %s source for %s; skipped", year2, tile)
+        for tile in tiles.only_year2:
+            logger.warning("No %s source for %s; skipped", year1, tile)
 
         tile_csvs: list[tuple[str, Path]] = []
         processed = skipped = failed = 0
-        for index, (vrt1, vrt2) in enumerate(pairs, start=1):
-            tile = vrt1.stem
-            prefix = f"[{index}/{len(pairs)}] {tile}"
-            paths = tile_output_paths(output_folder, tile, layer_name, year1, year2)
+        for index, pair in enumerate(pairs, start=1):
+            prefix = f"[{index}/{len(pairs)}] {pair.tile}"
+            paths = tile_output_paths(output_folder, pair.tile, layer_name, year1, year2)
             done = all(
                 path.is_file()
                 for path in (paths.change, paths.transition, paths.transitions_csv)
             )
             if done and not arguments.overwrite:
                 logger.info("%s: outputs exist; skipped", prefix)
-                tile_csvs.append((tile, paths.transitions_csv))
+                tile_csvs.append((pair.tile, paths.transitions_csv))
                 skipped += 1
+                continue
+            if pair.grid_mismatch:
+                logger.error("%s: failed: %s", prefix, pair.grid_mismatch)
+                failed += 1
                 continue
             try:
                 result = identify_areas_of_change(
-                    vrt1,
-                    vrt2,
+                    pair.year1_source,
+                    pair.year2_source,
                     year1,
                     year2,
                     output_folder,
@@ -279,6 +607,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     bands=arguments.bands,
                     minimum_confidence=arguments.minimum_confidence,
                     keep_intermediate=arguments.keep_intermediate,
+                    tile=pair.tile,
                 )
             except Exception as error:  # keep going: one bad tile is not the run
                 logger.error("%s: failed: %s", prefix, error)
@@ -293,7 +622,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 summary.unchanged,
                 summary.nodata,
             )
-            tile_csvs.append((tile, result.transitions_csv_path))
+            tile_csvs.append((pair.tile, result.transitions_csv_path))
             processed += 1
 
         combined_path = (

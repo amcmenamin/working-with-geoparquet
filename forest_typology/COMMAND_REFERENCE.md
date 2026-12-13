@@ -181,17 +181,26 @@ Layers not in the YAML are left unchanged. If any matching layer already has
 
 ## identify-areas-of-change
 
-Pairs the VRTs in two year folders by file name, classifies both years in
-memory and records where one layer changed. See **CHANGE\_DETECTION\_GUIDE.md**.
+Pairs the tiles for two years, from a catalog or from two folders of VRTs,
+classifies both years in memory and records where one layer changed. See
+**CHANGE\_DETECTION\_GUIDE.md**.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| **--year1-folder** | required | Folder of VRTs for the earlier year |
-| **--year2-folder** | required | Folder of VRTs for the later year |
-| **--year1** | required | Earlier year, used in output names |
-| **--year2** | required | Later year, used in output names |
+| **--catalog-path** | | STAC catalog GeoParquet. This, or both year folders, is required |
+| **--year1-folder** | | Folder of VRTs for the earlier year |
+| **--year2-folder** | | Folder of VRTs for the later year |
+| **--catalog-year-field** | **forty:year** | Catalog year column |
+| **--catalog-href-field** | **assets** | Catalog column holding **data.href** or URL strings |
+| **--catalog-tile-field** | **forty:tile\_id** | Catalog column used to pair years; without it, the TIFF file name is used |
+| **--allowed-host** | **data.source.coop** | Host catalog URLs may use, HTTPS only. Repeat for more |
+| **--year1** | required | Earlier year |
+| **--year2** | required | Later year |
 | **--output-folder** | required | Folder for the outputs and the log |
-| **--pattern** | **\*.vrt** | VRT file names to process, such as **raster\_59G\_\*.vrt** |
+| **--bbox** | | **MINX MINY MAXX MAXY** in WGS84 degrees: only tiles intersecting this box |
+| **--aoi-path** | | Vector file: only tiles intersecting its features. Not with **--bbox** |
+| **--aoi-layer** | | Layer to read from **--aoi-path** |
+| **--pattern** | **\*** | Only tiles whose name matches, such as **raster\_59G\_\*** |
 | **--layer** | **plantation\_forest** | Layer from the layers YAML to track |
 | **--layers-path** | **src/forest\_typology/config/forest\_typology\_layers.yml** | Layer names and class values |
 | **--classes-path** | **src/forest\_typology/config/forest\_band\_class.yml** | Class names written to the CSVs |
@@ -211,8 +220,10 @@ Outputs per tile, where **\<tile\>\_\<layer\>** is, for example,
 
 A layer's code is its one-based position in the layers YAML. The run also
 writes **all\_tiles\_\<layer\>\_transitions\_\<y1\>\_\<y2\>.csv** and
-**identify\_areas\_of\_change\_\<y1\>\_\<y2\>.log**. Tiles with all three outputs
-are skipped unless **--overwrite** is given. A failed tile is logged and the
+**identify\_areas\_of\_change\_\<y1\>\_\<y2\>.log**. Tiles are selected when their
+footprint intersects **--bbox** or **--aoi-path**, and are processed whole.
+Catalog pairs whose grids differ fail without being read. Tiles with all
+three outputs are skipped unless **--overwrite** is given. A failed tile is logged and the
 run continues; the exit code is then **1**.
 
 ---
