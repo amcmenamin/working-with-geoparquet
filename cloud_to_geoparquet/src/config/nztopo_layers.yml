@@ -32,7 +32,6 @@ railway_point: transport
 relief: relief
 relief_line: relief
 relief_point: relief
-residential_area: landuse
 road_line: transport
 runway: transport
 structure: structures

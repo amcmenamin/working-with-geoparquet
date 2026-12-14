@@ -73,10 +73,16 @@ Run every command from this folder (the one containing **pyproject.toml**):
 
 ```powershell
 uv sync
-uv run python -m src.run_extract_geoparquet --help
-uv run python -m src.run_create_stac --help
-uv run python -m src.run_extract_stac_geoparquet --help
+uv run geoparquet-extract --help
+uv run create-parquet-stac --help
+uv run stac-geoparquet-extract --help
 ```
+
+These uv commands have the same names as the released executables
+(**geoparquet-extract.exe** and so on), so a command line works in both. See
+[runtime-release/README.md](runtime-release/README.md#executables-and-uv-commands).
+The longer form, such as `uv run python -m src.run_extract_geoparquet`, still
+works and is what the other guides show.
 
 Write the unique first path component from each root Catalog **child** href to
 a CSV file:

@@ -50,6 +50,31 @@ Open PowerShell in this folder and view each tool's options:
 Each tool takes the same options as its Python version, described in the
 project guides.
 
+## Executables and uv commands
+
+Each executable has a uv command of the same name, so a command written for
+one works in the other. Only the start of the line changes:
+
+| Executable | uv command (from a checkout) | Python module |
+| --- | --- | --- |
+| `.\geoparquet-extract.exe` | `uv run geoparquet-extract` | `src.run_extract_geoparquet` |
+| `.\stac-geoparquet-extract.exe` | `uv run stac-geoparquet-extract` | `src.run_extract_stac_geoparquet` |
+| `.\create-parquet-stac.exe` | `uv run create-parquet-stac` | `src.run_create_stac` |
+
+For example, these two run the same export:
+
+```powershell
+.\geoparquet-extract.exe --layer-names airport --bbox-name CHATHAM_ISLANDS
+uv run geoparquet-extract --layer-names airport --bbox-name CHATHAM_ISLANDS
+```
+
+- The options, defaults and output folders are the same.
+- The executables read `config` beside them, so you can edit it without
+  rebuilding. The uv commands read `src/config` in the checkout.
+- The older form, `uv run python -m src.run_extract_geoparquet`, still works
+  and is what most of the project guides show. Replace it with the uv command
+  in the table.
+
 ## geoparquet-extract.exe
 
 Export the airport layer for the Chatham Islands from the NZ topographic

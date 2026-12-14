@@ -10,17 +10,24 @@ The spec file `geoparquet-extract.spec` builds one executable per command-line
 tool. All three go into the same folder and share its libraries and `config`
 folder, so adding a tool adds only a few MB.
 
-| Executable | Python entry point | Purpose |
-| --- | --- | --- |
-| `geoparquet-extract.exe` | `src.run_extract_geoparquet` | Extract remote GeoParquet layers by bbox, extent or GeoPackage areas; create DuckDB catalogs |
-| `stac-geoparquet-extract.exe` | `src.run_extract_stac_geoparquet` | Extract the layers listed in a STAC GeoParquet catalog |
-| `create-parquet-stac.exe` | `src.run_create_stac` | Create a STAC GeoParquet catalog from a STAC Catalog or Collection |
+| Executable | uv command | Python entry point | Purpose |
+| --- | --- | --- | --- |
+| `geoparquet-extract.exe` | `uv run geoparquet-extract` | `src.run_extract_geoparquet` | Extract remote GeoParquet layers by bbox, extent or GeoPackage areas; create DuckDB catalogs |
+| `stac-geoparquet-extract.exe` | `uv run stac-geoparquet-extract` | `src.run_extract_stac_geoparquet` | Extract the layers listed in a STAC GeoParquet catalog |
+| `create-parquet-stac.exe` | `uv run create-parquet-stac` | `src.run_create_stac` | Create a STAC GeoParquet catalog from a STAC Catalog or Collection |
 
-Each executable takes exactly the same options as its Python entry point.
+Each executable takes exactly the same options as its Python entry point. The
+uv commands, set in `[project.scripts]` in `pyproject.toml`, have the same
+names as the executables, so a command line works in both once
+`.\geoparquet-extract.exe` is swapped for `uv run geoparquet-extract`.
 
-To add another tool, add a `(name, script)` pair to `TOOLS` at the top of the
-spec file, rebuild, and add it to the table above and to
-`runtime-release/README.md`.
+To add another tool:
+
+1. Add a `(name, script)` pair to `TOOLS` at the top of the spec file.
+2. Add the same name to `[project.scripts]` in `pyproject.toml`, pointing at
+   the script's `main`, and run `uv sync`.
+3. Rebuild, and add the tool to the table above and to
+   `runtime-release/README.md`.
 
 ## Manual Run
 
@@ -28,14 +35,15 @@ Install the normal project dependencies and run a tool with uv:
 
 ```powershell
 uv sync
-uv run python -m src.run_extract_geoparquet `
+uv run geoparquet-extract `
   --layer-names building `
   --url-data-path overture `
   --release-date 2026-09-23.1 `
   --bbox-name HAMILTON_URBAN_AREA
 ```
 
-The source files can also be run from the `src` directory:
+`uv run python -m src.run_extract_geoparquet` runs the same tool. The source
+files can also be run from the `src` directory:
 
 ```powershell
 Set-Location src
