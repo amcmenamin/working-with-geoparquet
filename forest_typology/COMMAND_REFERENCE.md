@@ -10,7 +10,7 @@ For a tour of the tools see **README.md**. For the Forest Typology workflow see
 - Raster commands: **rasterbands-to-geoparquet**, **raster-to-bands**,
   **raster-polygonize**, **create-single-tiff-vrt**, **classify-vrt-bands**
 - Forest Typology commands: **classify-and-export**, **add-forest-class-name**,
-  **identify-areas-of-change**
+  **identify-areas-of-change**, **merge-change-polygons**
 - Vector commands: **merge-polygons**, **smooth-polygons**,
   **reproject-geopackage**
 
@@ -235,6 +235,33 @@ footprint intersects **--bbox** or **--aoi-path**, and are processed whole.
 Catalog pairs whose grids differ fail without being read. Tiles with all
 three outputs are skipped unless **--overwrite** is given. A failed tile is logged and the
 run continues; the exit code is then **1**.
+
+---
+
+## merge-change-polygons
+
+Merges the tile outputs of **identify-areas-of-change** into one GeoPackage in
+NZTM2000 (EPSG:2193). See **CHANGE\_DETECTION\_GUIDE.md**.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-folder** | required | Folder of **identify-areas-of-change** outputs |
+| **--year1** | required | Earlier year, as in the tile names |
+| **--year2** | required | Later year, as in the tile names |
+| **--layer** | **plantation\_forest** | Layer the tiles were run for |
+| **--output-path** | **\<input-folder\>/\<layer\>\_change\_\<year1\>\_\<year2\>.gpkg** | Output GeoPackage |
+| **--classes-path** | **src/forest\_typology/config/forest\_band\_class.yml** | Class names for the transition layer |
+| **--simplify-tolerance** | **0** | Coverage-simplify the merged polygons by this many metres |
+| **--overwrite** | off | Replace an existing output |
+
+Layers: **forest\_change** (**value** 1 gained, -1 lost), **forest\_transition**
+(**value** is the transition code, with layer and class names) and the table
+**forest\_transition\_summary**, also written as **\<output-stem\>\_summary.csv**.
+Every changed patch is kept. Tiles are polygonized in their own grid,
+reprojected and merged where polygons of the same value touch or overlap.
+**area\_ha** is true (ellipsoidal) area. The log,
+**merge\_change\_polygons\_\<layer\>\_\<year1\>\_\<year2\>.log**, is written in the
+input folder.
 
 ---
 

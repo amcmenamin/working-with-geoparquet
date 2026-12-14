@@ -31,6 +31,7 @@ reproject-geopackage = "src.vector.reproject_geopackage:main"
 classify-and-export = "src.forest_typology.run_classify_and_export:main"
 add-forest-class-name = "src.forest_typology.add_forest_class_name:main"
 identify-areas-of-change = "src.forest_typology.run_identify_areas_of_change:main"
+merge-change-polygons = "src.forest_typology.merge_change_polygons:main"
 
 [build-system]
 requires = ["hatchling"]

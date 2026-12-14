@@ -29,6 +29,7 @@ src/
     ├── add_forest_class_name.py
     ├── run_identify_areas_of_change.py
     ├── identify_areas_of_change.py
+    ├── merge_change_polygons.py
     └── config/*.yml
 ```
 
@@ -151,6 +152,17 @@ processing for one tile is in **identify\_areas\_of\_change.py**:
 | **compare\_layer\_codes()** | Masks, change and transition arrays for one block |
 | **tile\_output\_paths()** | Output file names for a tile, layer and pair of years |
 | **write\_transitions\_csv()** | One row per transition code |
+
+**merge\_change\_polygons.py** (**merge-change-polygons**) polygonizes each
+tile's change and transition rasters in their own grid
+(**polygonize\_changed()**, changed cells only), reprojects them to EPSG:2193,
+merges same-value polygons with **merge\_polygons()** and writes
+**forest\_change**, **forest\_transition** and the non-spatial
+**forest\_transition\_summary** table. Layer names for transition codes come
+from the transition rasters' **layer\_code\_N** tags. **true\_area\_ha()**
+divides NZTM areas by NZTM's areal scale factor at each centroid, and
+**tile\_areal\_scale()** does the same for each tile's UTM grid in the
+summary.
 
 Classification uses **classify\_scores()** from **raster/classify\_vrt\_bands.py**,
 the same per-block function **classify-vrt-bands** uses, so no class TIFF is
@@ -286,6 +298,7 @@ uv run pytest
 | **test\_classify\_and\_export\_forest\_typology.py** | **forest\_typology** processing and **run\_classify\_and\_export** |
 | **test\_add\_forest\_class\_name.py** | **add\_forest\_class\_name** |
 | **test\_identify\_areas\_of\_change.py** | **identify\_areas\_of\_change** |
+| **test\_merge\_change\_polygons.py** | **merge\_change\_polygons**: layers, attributes, cross-tile joins, overlap counted once, summary |
 | **test\_run\_identify\_areas\_of\_change.py** | **run\_identify\_areas\_of\_change**: folder and catalog pairing, grid check, bbox and AOI selection, skip, failures, combined CSV |
 | **test\_split\_polygon\_scripts.py** | **merge\_polygons**, **smooth\_polygons**, **crs**, folder merge |
 | **test\_merge\_and\_smooth\_polygons.py** | Merge and smooth used together |

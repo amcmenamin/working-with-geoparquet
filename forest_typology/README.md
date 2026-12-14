@@ -46,6 +46,7 @@ command to list its options.
 | **classify-and-export** | Forest Typology: classify a year of tiles and export class polygons |
 | **add-forest-class-name** | Forest Typology: add a readable **class\_name** column to class layers |
 | **identify-areas-of-change** | Forest Typology: find cells where a class changed between two years, and what it changed to |
+| **merge-change-polygons** | Forest Typology: merge the change tiles into national change and transition polygons, with a summary table |
 | **merge-polygons** | Dissolve touching polygons of the same class, optionally simplifying |
 | **smooth-polygons** | Simplify and Chaikin-smooth polygon boundaries |
 | **reproject-geopackage** | Reproject every layer of a GeoPackage |
