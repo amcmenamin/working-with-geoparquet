@@ -101,6 +101,46 @@ ORDER BY layers DESC;
 Asset names depend on the source: use **assets.visual** for LINZ imagery, for
 example. Run **DESC nz\_topographic\_data;** to see them.
 
+### List key fields from topographic data
+
+List each layer's id, title, data URL, projection and row count:
+
+```sql
+SELECT id, title, assets.parquet.href, assets.parquet."proj:code",
+       assets.parquet."table:row_count"
+FROM nz_topographic_data;
+```
+
+A struct field can also be read with brackets and a single-quoted name, such
+as **assets.parquet['proj:code']**. It returns the same values and needs no
+double quotes, which makes it easier to use on the command line (see
+[Field names with a colon on the command line](#field-names-with-a-colon-on-the-command-line)).
+Add **AS** names so the columns have no colons:
+
+```sql
+SELECT id, title, assets.parquet.href,
+       assets.parquet['proj:code'] AS proj_code,
+       assets.parquet['table:row_count'] AS row_count
+FROM nz_topographic_data;
+```
+
+The catalog has two rows per layer: the **latest** version, with an **id**
+such as **data\_airport\_latest**, and a dated version. Keep only the latest
+with **contains(id, 'latest')**, which gives 51 of the 102 rows:
+
+```sql
+SELECT id, title, assets.parquet.href,
+       assets.parquet['proj:code'] AS proj_code,
+       assets.parquet['table:row_count'] AS row_count
+FROM nz_topographic_data
+WHERE contains(id, 'latest')
+ORDER BY title;
+```
+
+**'latest'** needs single quotes: it is a string. In double quotes,
+**"latest"** is read as a column name and fails with *Referenced column
+"latest" not found*.
+
 ### List distinct values
 
 ```sql
@@ -271,6 +311,76 @@ Notes:
 - CSV cannot hold nested STAC fields or geometry well. Select the fields you
   need, for example **assets.visual.href**, and convert geometry to text with
   **ST\_AsText(geometry)** (needs **LOAD spatial;**).
+
+### Field names with a colon on the command line
+
+The **List key fields** query above works in the interactive shell, but fails
+when pasted into a PowerShell command:
+
+```powershell
+# Fails: the " before proj:code ends the PowerShell string
+duckdb nz_topographic_data.duckdb -csv "select id, title, assets.parquet.href, assets.parquet."proj:code",assets.parquet."table:row_count" from nz_topographic_data;" > layers_info.csv
+```
+
+The double quotes around **proj:code** close the PowerShell string early, so
+DuckDB receives broken SQL. Any of these work. Run them from the folder that
+holds the database, here **C:\Data\toposource\nz\_latest**: the
+**nz\_topographic\_data** view reads **nz\_topographic\_data.parquet** by a
+relative path, and from another folder fails with *No files found that match
+the pattern*.
+
+**Use brackets instead of double quotes.** Single quotes sit inside a
+double-quoted PowerShell string without any escaping:
+
+```powershell
+duckdb nz_topographic_data.duckdb -csv "select id, title, assets.parquet.href, assets.parquet['proj:code'] as proj_code, assets.parquet['table:row_count'] as row_count from nz_topographic_data;"
+```
+
+**Or keep the double quotes and escape them.** Wrap the SQL in single quotes
+and write each inner double quote as **\\"**. Windows PowerShell 5.1 strips
+plain embedded double quotes when it passes arguments to a program; **\\"**
+gets them through:
+
+```powershell
+duckdb nz_topographic_data.duckdb -csv 'select id, assets.parquet.\"proj:code\" from nz_topographic_data;'
+```
+
+**Write the file with COPY rather than >.** **COPY** writes clean UTF-8 and
+avoids the PowerShell 5.1 encoding problem described above:
+
+```powershell
+# CSV with a header row
+duckdb nz_topographic_data.duckdb -c "COPY (select id, title, assets.parquet.href, assets.parquet['proj:code'] as proj_code, assets.parquet['table:row_count'] as row_count from nz_topographic_data) TO 'layers_info.csv' (HEADER);"
+
+# CSV of the latest version of each layer only
+duckdb nz_topographic_data.duckdb -c "COPY (select id, title, assets.parquet.href, assets.parquet['proj:code'] as proj_code, assets.parquet['table:row_count'] as row_count from nz_topographic_data where contains(id, 'latest') order by title) TO 'layers_latest.csv' (HEADER);"
+
+# JSON: one array of objects. Leave out ARRAY true for one object per line.
+duckdb nz_topographic_data.duckdb -c "COPY (select id, title, assets.parquet.href, assets.parquet['proj:code'] as proj_code, assets.parquet['table:row_count'] as row_count from nz_topographic_data) TO 'layers_info.json' (FORMAT json, ARRAY true);"
+```
+
+The CSV starts:
+
+```text
+id,title,href,proj_code,row_count
+data_contour_latest,contour,https://d1jzh93b1t1cv.cloudfront.net/data/contour/latest/contour.parquet,EPSG:4167,486964
+```
+
+and the JSON:
+
+```json
+[
+  {"id":"data_contour_latest","title":"contour","href":"https://d1jzh93b1t1cv.cloudfront.net/data/contour/latest/contour.parquet","proj_code":"EPSG:4167","row_count":486964},
+  ...
+]
+```
+
+- Use **AS** names such as **proj\_code**. Without them the column is called
+  **proj:code**, and colons in column names are awkward in other tools.
+- To print JSON in the terminal instead, use **-json** in place of **-csv**.
+- **Or avoid quoting altogether with a .sql file.** Save the query, with its
+  double quotes, in **layers\_info.sql** and run
+  **duckdb nz\_topographic\_data.duckdb -f layers\_info.sql**.
 
 ### Save output from the interactive shell
 
