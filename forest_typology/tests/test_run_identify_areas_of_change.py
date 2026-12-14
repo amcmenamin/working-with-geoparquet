@@ -8,6 +8,8 @@ from shapely.geometry import box
 import src.forest_typology.run_identify_areas_of_change as run
 from src.forest_typology.run_identify_areas_of_change import (
     TilePair,
+    catalog_years,
+    consecutive_year_pairs,
     load_area_of_interest,
     main,
     pairs_from_catalog,
@@ -231,6 +233,115 @@ def test_main_catalog_checks_hosts(tmp_path: Path) -> None:
 
     with pytest.raises(SystemExit):
         main(_args(tmp_path / "out", "--catalog-path", str(catalog)))
+
+
+# ---------- each year ----------
+
+def test_catalog_years_and_consecutive_pairs(tmp_path: Path) -> None:
+    catalog = _local_catalog(tmp_path)
+
+    assert catalog_years(catalog) == [2017, 2021, 2025]
+    assert consecutive_year_pairs([2017, 2021, 2025]) == [(2017, 2021), (2021, 2025)]
+    assert consecutive_year_pairs([2019, 2017, 2018, 2020], 2018, 2020) == [
+        (2018, 2019),
+        (2019, 2020),
+    ]
+    with pytest.raises(ValueError, match="Year 2016 is not in the catalog"):
+        consecutive_year_pairs([2017, 2018], 2016)
+    with pytest.raises(ValueError, match="at least two years"):
+        consecutive_year_pairs([2017, 2018], 2018, 2018)
+
+
+def test_main_each_year_writes_a_subfolder_per_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = _local_catalog(tmp_path)  # 2017, 2025 for both tiles; 2021 (= 2017) for one
+    monkeypatch.setattr(run, "validate_references", lambda *args, **kwargs: None)
+    output = tmp_path / "out"
+
+    assert main(["--catalog-path", str(catalog), "--each-year", "--output-folder", str(output)]) == 0
+
+    first, second = output / "change-2017-2021", output / "change-2021-2025"
+    assert (first / f"{TILES[0]}_plantation_forest_change_2017_2021.tif").is_file()
+    assert (second / f"{TILES[0]}_plantation_forest_change_2021_2025.tif").is_file()
+    assert not list(first.glob(f"{TILES[1]}*"))  # no 2021 item for the second tile
+    assert (first / "all_tiles_plantation_forest_transitions_2017_2021.csv").is_file()
+    assert (first / "identify_areas_of_change_2017_2021.log").is_file()
+    summary = (output / "identify_areas_of_change_each_year_2017_2025.log").read_text(encoding="utf-8")
+    assert "2 pairs (2017-2021, 2021-2025)" in summary
+    assert "2017-2021: gained 0.00 ha, lost 0.00 ha" in summary  # 2021 reuses 2017
+    assert "2021-2025: gained 0.02 ha, lost 0.01 ha" in summary
+    assert "Failed tiles across all pairs: 0" in summary
+
+    assert main(["--catalog-path", str(catalog), "--each-year", "--year1", "2021", "--output-folder", str(output)]) == 0
+    assert "1 pairs (2021-2025)" in (
+        output / "identify_areas_of_change_each_year_2021_2025.log"
+    ).read_text(encoding="utf-8")
+
+
+def test_main_each_year_rejects_folders_and_missing_years(tmp_path: Path) -> None:
+    year1, year2 = _folders(tmp_path)
+    output = tmp_path / "out"
+
+    with pytest.raises(SystemExit):
+        main(["--each-year", "--year1-folder", str(year1), "--year2-folder", str(year2), "--output-folder", str(output)])
+    with pytest.raises(SystemExit):
+        main(["--year1", "2017", "--output-folder", str(output), "--catalog-path", "x.parquet"])  # no year2
+
+
+# ---------- merge ----------
+
+def test_main_merge_writes_geopackage_and_keeps_it_on_rerun(tmp_path: Path) -> None:
+    year1, year2 = _folders(tmp_path, crs=UTM59S)
+    output = tmp_path / "out"
+    gpkg = output / "forest_change_plantation_forest_2017_2025.gpkg"
+    log = output / "identify_areas_of_change_2017_2025.log"
+
+    assert main(_args(output, "--merge", year1=year1, year2=year2)) == 0
+
+    assert set(gpd.list_layers(gpkg)["name"]) == {
+        "forest_change_plantation_forest",
+        "forest_transition_plantation_forest",
+        "forest_transition_summary_plantation_forest",
+    }
+    text = log.read_text(encoding="utf-8")
+    assert "Merge: merging tiles into" in text
+    # Both test tiles share one grid, so they overlap fully and count once.
+    assert "merged gained 0.02 ha, lost 0.01 ha" in text
+    assert "tile polygons ->" in text  # the merge module's own messages
+    written = gpkg.stat().st_mtime_ns
+
+    assert main(_args(output, "--merge", year1=year1, year2=year2)) == 0
+    assert "exists and no tile changed; kept" in log.read_text(encoding="utf-8")
+    assert gpkg.stat().st_mtime_ns == written
+
+    assert main(_args(output, "--merge", "--overwrite", year1=year1, year2=year2)) == 0
+    assert gpkg.stat().st_mtime_ns != written
+
+
+def test_main_each_year_merges_every_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    year1, year2 = _folders(tmp_path, crs=UTM59S)
+    footprint = box(171, -44, 172, -43)
+    catalog = _catalog(
+        tmp_path,
+        [
+            (year, tile, str(folder / f"{tile}.vrt"), footprint)
+            for tile in TILES
+            for year, folder in ((2017, year1), (2021, year2), (2025, year1))
+        ],
+    )
+    monkeypatch.setattr(run, "validate_references", lambda *args, **kwargs: None)
+    output = tmp_path / "out"
+
+    assert main(["--catalog-path", str(catalog), "--each-year", "--merge", "--output-folder", str(output)]) == 0
+
+    for y1, y2 in ((2017, 2021), (2021, 2025)):
+        assert (output / f"change-{y1}-{y2}" / f"forest_change_plantation_forest_{y1}_{y2}.gpkg").is_file()
+    summary = (output / "identify_areas_of_change_each_year_2017_2025.log").read_text(encoding="utf-8")
+    assert summary.count("    merged: gained") == 2
+    assert "Failed merges: 0" in summary
 
 
 # ---------- area of interest ----------

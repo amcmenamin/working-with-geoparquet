@@ -1,15 +1,19 @@
 """Merge tile change rasters into national change and transition polygons.
 
 Reads the ``identify-areas-of-change`` outputs for one layer and pair of
-years from a folder and writes one GeoPackage, in NZTM2000 (EPSG:2193), with:
+years from a folder and writes one GeoPackage, in NZTM2000 (EPSG:2193),
+named ``forest_change_<layer>_<year1>_<year2>.gpkg``, with:
 
-* ``forest_change``: gained (``value`` 1) and lost (``value`` -1) areas.
-* ``forest_transition``: the same areas split by what they changed from or
-  to (``value`` is the transition code, such as 35 for plantation forest that
-  became other land), with layer and class names.
-* ``forest_transition_summary``: a table with one row per transition code,
-  comparing the hectares summed from the tile CSVs with the hectares of the
-  merged polygons.
+* ``forest_change_<layer>``: gained (``value`` 1) and lost (``value`` -1)
+  areas.
+* ``forest_transition_<layer>``: the same areas split by what they changed
+  from or to (``value`` is the transition code, such as 35 for plantation
+  forest that became other land), with layer and class names.
+* ``forest_transition_summary_<layer>``: a table with one row per transition
+  code, comparing the hectares summed from the tile CSVs with the hectares of
+  the merged polygons.
+
+``<layer>`` is the forest typology layer, such as ``plantation_forest``.
 
 ``area_ha`` is true (ellipsoidal) area. Map projections stretch area: NZTM2000
 by -0.08% to +0.56% across New Zealand, and each tile's UTM grid by up to
@@ -100,6 +104,31 @@ SUMMARY_FIELDS = (
 
 
 @dataclass(frozen=True)
+class OutputLayers:
+    """GeoPackage layer names for one forest typology layer."""
+
+    change: str
+    transition: str
+    summary: str
+
+
+def output_layers(layer_name: str) -> OutputLayers:
+    """Layer names with the forest typology layer appended."""
+    return OutputLayers(
+        change=f"{CHANGE_LAYER}_{layer_name}",
+        transition=f"{TRANSITION_LAYER}_{layer_name}",
+        summary=f"{SUMMARY_LAYER}_{layer_name}",
+    )
+
+
+def default_output_path(
+    folder: str | Path, layer_name: str, year1: int, year2: int
+) -> Path:
+    """``<folder>/forest_change_<layer>_<year1>_<year2>.gpkg``."""
+    return Path(folder) / f"{CHANGE_LAYER}_{layer_name}_{year1}_{year2}.gpkg"
+
+
+@dataclass(frozen=True)
 class TileRasters:
     """The change outputs found for one tile."""
 
@@ -115,6 +144,7 @@ class MergeResult:
 
     output_path: Path
     summary_csv_path: Path
+    layers: OutputLayers
     tile_count: int
     change_features: int
     transition_features: int
@@ -151,11 +181,46 @@ def find_tile_rasters(
             )
         )
     if not tiles:
+        found = found_layer_years(folder)
+        hint = (
+            "; this folder has "
+            + ", ".join(f"--layer {name} --year1 {y1} --year2 {y2}" for name, y1, y2 in found)
+            if found
+            else ""
+        )
         raise ValueError(
             f"No {layer_name} change rasters for {year1}-{year2} in {folder} "
-            f"(expected names ending {suffix})"
+            f"(expected names ending {suffix}){hint}"
         )
     return tiles
+
+
+def found_layer_years(folder: str | Path) -> list[tuple[str, int, int]]:
+    """The (layer, year1, year2) runs whose transition rasters are in ``folder``.
+
+    The layer is the one of the raster's ``layer_code_N`` tags that its file
+    name ends with, before ``_transition_<year1>_<year2>``.
+    """
+    found: set[tuple[str, int, int]] = set()
+    for path in sorted(Path(folder).glob("*_transition_*_*.tif")):
+        match = re.search(r"_transition_(\d{4})_(\d{4})$", path.stem)
+        if not match:
+            continue
+        years = (int(match.group(1)), int(match.group(2)))
+        head = path.stem[: match.start()]
+        if any(
+            (y1, y2) == years and head.endswith(f"_{name}") for name, y1, y2 in found
+        ):
+            continue  # same run as a tile already read
+        try:
+            names = read_layer_codes(path).values()
+        except Exception:  # not one of ours, or unreadable: no hint from it
+            continue
+        for name in sorted(names, key=len, reverse=True):
+            if head.endswith(f"_{name}"):
+                found.add((name, *years))
+                break
+    return sorted(found)
 
 
 def read_layer_codes(transition_path: str | Path) -> dict[int, str]:
@@ -254,8 +319,9 @@ def merge_change_polygons(
     output = (
         Path(output_path)
         if output_path is not None
-        else folder / f"{layer_name}_change_{year1}_{year2}.gpkg"
+        else default_output_path(folder, layer_name, year1, year2)
     )
+    layers = output_layers(layer_name)
     if output.suffix.lower() != ".gpkg":
         raise ValueError(f"Output must be a .gpkg file: {output}")
     if output.exists() and not overwrite:
@@ -308,8 +374,8 @@ def merge_change_polygons(
             result = simplify_polygons_metric(result, simplify_tolerance)
         return result
 
-    change = merged(change_parts, CHANGE_LAYER)
-    transition = merged(transition_parts, TRANSITION_LAYER)
+    change = merged(change_parts, layers.change)
+    transition = merged(transition_parts, layers.transition)
     disagreement_ha = gained_lost_overlap_ha(change)
 
     change["value"] = change["value"].astype("int16")
@@ -338,12 +404,12 @@ def merge_change_polygons(
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="merge-change-", dir=output.parent) as scratch:
         temporary = Path(scratch) / output.name
-        write_layer(change, temporary, CHANGE_LAYER)
-        write_layer(transition, temporary, TRANSITION_LAYER)
+        write_layer(change, temporary, layers.change)
+        write_layer(transition, temporary, layers.transition)
         pyogrio.write_dataframe(
             pd.DataFrame(summary, columns=SUMMARY_FIELDS),
             temporary,
-            layer=SUMMARY_LAYER,
+            layer=layers.summary,
             driver="GPKG",
         )
         os.replace(temporary, output)
@@ -355,6 +421,7 @@ def merge_change_polygons(
     return MergeResult(
         output_path=output,
         summary_csv_path=summary_csv,
+        layers=layers,
         tile_count=len(tiles),
         change_features=len(change),
         transition_features=len(transition),
@@ -459,7 +526,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Output GeoPackage (default: <input-folder>/"
-            "<layer>_change_<year1>_<year2>.gpkg)."
+            "forest_change_<layer>_<year1>_<year2>.gpkg)."
         ),
     )
     parser.add_argument(
@@ -519,11 +586,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.info(
             "GeoPackage: %s (%s: %s features, %s: %s features, %s)",
             result.output_path,
-            CHANGE_LAYER,
+            result.layers.change,
             result.change_features,
-            TRANSITION_LAYER,
+            result.layers.transition,
             result.transition_features,
-            SUMMARY_LAYER,
+            result.layers.summary,
         )
         logger.info("Summary CSV: %s", result.summary_csv_path)
         logger.info(

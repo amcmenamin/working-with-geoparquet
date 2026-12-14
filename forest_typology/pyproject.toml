@@ -14,6 +14,8 @@ dependencies = [
     "shapely>=2.1",
     "pyyaml>=6",
     "shapelysmooth>=0.2.1",
+    "matplotlib>=3.11.2",
+    "openpyxl>=3.1.5",
 ]
 
 [project.scripts]
@@ -32,6 +34,7 @@ classify-and-export = "src.forest_typology.run_classify_and_export:main"
 add-forest-class-name = "src.forest_typology.add_forest_class_name:main"
 identify-areas-of-change = "src.forest_typology.run_identify_areas_of_change:main"
 merge-change-polygons = "src.forest_typology.merge_change_polygons:main"
+report-each-year-change = "src.forest_typology.report_each_year_change:main"
 
 [build-system]
 requires = ["hatchling"]

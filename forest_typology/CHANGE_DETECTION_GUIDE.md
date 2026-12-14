@@ -121,6 +121,7 @@ Every tile on the New Zealand mainland, from the catalog:
 uv run identify-areas-of-change `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --year1 2017 --year2 2025 `
+  --layer plantation_forest `
   --output-folder C:\Data\forests\change-2017-2025
 ```
 
@@ -131,6 +132,7 @@ uv run identify-areas-of-change `
   --year1-folder C:\Data\forests\forest-typology-2017 `
   --year2-folder C:\Data\forests\forest-typology-2025 `
   --year1 2017 --year2 2025 `
+  --layer plantation_forest `
   --output-folder C:\Data\forests\change-2017-2025
 ```
 
@@ -152,10 +154,59 @@ folder so the outputs stay apart:
 uv run identify-areas-of-change `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --year1 2020 --year2 2025 `
+  --layer plantation_forest `
   --output-folder C:\Data\forests\change-2020-2025
 ```
 
 A year missing from the catalog is reported with the years it does have.
+
+### Every year: --each-year
+
+To see change year by year rather than across the whole period, add
+**--each-year**. The run reads the years in the catalog and compares each
+year with the next: 2017-2018, 2018-2019 and so on to 2024-2025. Each pair
+goes in its own subfolder of **--output-folder**:
+
+```powershell
+uv run identify-areas-of-change `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --each-year `
+  --bbox 176.0 -39.0 177.0 -38.0 `
+  --layer plantation_forest `
+  --output-folder C:\Data\forests\change-each-year
+```
+
+```text
+C:\Data\forests\change-each-year
+├── identify_areas_of_change_each_year_2017_2025.log
+├── change-2017-2018
+│   ├── all_tiles_plantation_forest_transitions_2017_2018.csv
+│   ├── identify_areas_of_change_2017_2018.log
+│   └── <tile>_plantation_forest_change_2017_2018.tif, ...
+├── change-2018-2019
+└── ...
+```
+
+- **--year1** and **--year2** limit the range. Without them it runs from the
+  catalog's first year to its last. **--year1 2022** runs 2022-2023,
+  2023-2024 and 2024-2025.
+- Each subfolder is a normal run, with its own log and combined CSV. Add
+  **--merge** to build each pair's GeoPackage as soon as its tiles finish:
+  see [Merge as part of the run](#merge-as-part-of-the-run).
+- To pull every pair together into tables and bar charts, run
+  **report-each-year-change**: see
+  [Report an --each-year run](#report-an---each-year-run).
+- **identify\_areas\_of\_change\_each\_year\_\<first\>\_\<last\>.log** lists the
+  gained, lost and net hectares for every pair, plus its tile counts. These
+  are tile sums, before merging.
+- The run takes as long as one run per pair: eight pairs cost eight times a
+  single run. Limit it to an area with **--bbox** or **--aoi-path** unless
+  you mean to do a long national run. One tile takes about 15 seconds per
+  pair, so all 371 tiles for eight pairs take about 5 hours.
+- If the run stops, run the same command again: finished tiles are skipped
+  in every pair.
+- **--each-year** needs **--catalog-path**. It does not work with the VRT
+  folders.
 
 ## Choose a layer
 
@@ -254,6 +305,7 @@ uv run identify-areas-of-change `
   --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
   --year1 2017 --year2 2025 `
   --bbox 176.0 -39.0 177.0 -38.0 `
+  --layer plantation_forest `
   --output-folder C:\Data\forests\change-central-north-island
 ```
 
@@ -288,6 +340,7 @@ uv run identify-areas-of-change `
   --year1 2017 --year2 2025 `
   --aoi-path C:\Data\forests\aoi\study_area.gpkg `
   --aoi-layer catchments `
+  --layer plantation_forest `
   --output-folder C:\Data\forests\change-study-area
 ```
 
@@ -432,20 +485,40 @@ in NZTM2000 (EPSG:2193), for mapping and analysis across the whole area:
 ```powershell
 uv run merge-change-polygons `
   --input-folder C:\Data\forests\change-2017-2025\change-all `
-  --year1 2017 --year2 2025
+  --year1 2017 --year2 2025 `
+  --layer plantation_forest
 ```
 
-It writes **plantation\_forest\_change\_2017\_2025.gpkg** in the input folder
-(or **--output-path**), with three layers:
+> **--layer must match the run that made the tiles.** It defaults to
+> **plantation\_forest**. For a folder of **primary\_forest** tiles, run:
+>
+> ```powershell
+> uv run merge-change-polygons `
+>   --input-folder C:\Data\forests\change-2017-2025\northeast\primary-forest `
+>   --year1 2017 --year2 2025 `
+>   --layer primary_forest
+> ```
+>
+> If the layer or years don't match, the error lists what the folder does
+> hold, for example *this folder has --layer primary\_forest --year1 2017
+> --year2 2025*.
+
+It writes **forest\_change\_plantation\_forest\_2017\_2025.gpkg** in the
+input folder (or **--output-path**). The forest typology layer is appended to
+the file name and to each of its three layers, so the outputs for different
+layers never clash and can be loaded together:
 
 | Layer | Contents |
 | --- | --- |
-| **forest\_change** | Polygons of gained (**value** 1) and lost (**value** -1) areas, with **direction** and **area\_ha** |
-| **forest\_transition** | The same areas split by transition code (**value**, such as 35), with **direction**, **from\_layer**, **from\_class\_name**, **to\_layer**, **to\_class\_name** and **area\_ha** |
-| **forest\_transition\_summary** | A table: one row per transition code, totals from the tile CSVs beside the area of the merged polygons |
+| **forest\_change\_plantation\_forest** | Polygons of gained (**value** 1) and lost (**value** -1) areas, with **direction** and **area\_ha** |
+| **forest\_transition\_plantation\_forest** | The same areas split by transition code (**value**, such as 35), with **direction**, **from\_layer**, **from\_class\_name**, **to\_layer**, **to\_class\_name** and **area\_ha** |
+| **forest\_transition\_summary\_plantation\_forest** | A table: one row per transition code, totals from the tile CSVs beside the area of the merged polygons |
 
-The summary is also written as **plantation\_forest\_change\_2017\_2025\_summary.csv**.
-For another layer, add **--layer**, matching the run that made the tiles.
+The summary is also written as
+**forest\_change\_plantation\_forest\_2017\_2025\_summary.csv**. For another
+layer, add **--layer**, matching the run that made the tiles: **--layer
+primary\_forest** writes **forest\_change\_primary\_forest\_2017\_2025.gpkg**
+with layers **forest\_change\_primary\_forest** and so on.
 
 How it works:
 
@@ -480,9 +553,101 @@ The summary columns are:
 On the 16-tile central North Island box, which has no overlapping tiles, the
 tile sums and merged polygons agree to within 0.3 ha in 61,700 ha.
 
-Merging is quick: the 16 tiles took about a minute. Add
+For the whole country (371 tiles, plantation forest, 2017 to 2025):
+
+| Direction | tile\_sum\_ha | tile\_sum\_true\_ha | merged\_ha | difference\_ha |
+| --- | ---: | ---: | ---: | ---: |
+| Gained | 261,858 | 261,931 | 259,616 | -2,315 |
+| Lost | 382,758 | 382,891 | 379,679 | -3,211 |
+| Net | -120,900 | -120,960 | -120,064 | |
+
+Merging removed about 5,500 ha of double counting (0.9% of the tile sums).
+Overlapping tiles disagreed on only 0.41 ha, where a gained polygon overlaps a
+lost one. The change layer has 248,964 polygons (252,407 before merging) and
+the transition layer has 265,946.
+
+### Merge as part of the run
+
+Add **--merge** to **identify-areas-of-change** to run the merge straight
+after the tiles, with the same **--layer**. It works for a single pair and
+for **--each-year**, where each **change-\<y1\>-\<y2\>** subfolder gets its
+own GeoPackage:
+
+```powershell
+uv run identify-areas-of-change `
+  --catalog-path C:\Data\forests\catalog\nz_mainland\forest-typology-catalogs-source_coop\items.parquet `
+  --each-year --merge `
+  --bbox 176.0 -39.0 177.0 -38.0 `
+  --layer plantation_forest `
+  --output-folder C:\Data\forests\change-each-year
+```
+
+- Each GeoPackage is **forest\_change\_\<layer\>\_\<y1\>\_\<y2\>.gpkg**, with
+  its summary CSV, in the pair's folder. The merge messages go into the
+  pair's log.
+- With **--each-year**, the summary log adds the merged gained, lost and net
+  hectares under each pair's tile sums.
+- On a rerun where no tile was processed, an existing GeoPackage is kept.
+  If any tile was processed it is rebuilt, and **--overwrite** always
+  rebuilds it.
+- If some tiles failed, the merge still runs on the tiles that finished and
+  logs a warning. Rerun to retry the failed tiles: the GeoPackage is rebuilt
+  once they succeed.
+- A failed merge is logged and the run moves on to the next pair. The exit
+  code is then **1**. For **--simplify-tolerance** or another output path,
+  run **merge-change-polygons** on its own.
+
+Merging is quick: the 16 tiles took about a minute and all 371 took 8 minutes. Add
 **--simplify-tolerance 10** to smooth the cell staircase out of the polygons;
 areas are then those of the simplified shapes.
+
+### Report an --each-year run
+
+**report-each-year-change** pulls the CSVs of every **change-\<y1\>-\<y2\>**
+subfolder together, and saves tables, a workbook and bar charts in the top
+folder:
+
+```powershell
+uv run report-each-year-change `
+  --input-folder C:\Data\forests\gisborne-change-each-year `
+  --layer plantation_forest `
+  --area-name Gisborne
+```
+
+| Output | Contents |
+| --- | --- |
+| **plantation\_forest\_each\_year\_2017\_2025\_summary.csv** | One row per year pair: gained, lost, net, cumulative net and turnover hectares |
+| **..\_transitions.csv** | Every transition code for every pair |
+| **..\_by\_tile.csv** | Gained, lost and net hectares per tile and pair |
+| **..\_by\_tile\_transitions.csv** | Every tile CSV row, stacked |
+| **plantation\_forest\_each\_year\_2017\_2025.xlsx** | The four tables as sheets |
+| **..\_gained\_lost.png** | Gained and lost side by side for each pair |
+| **..\_net.png** | Net change for each pair: gains blue, losses red |
+| **..\_cumulative\_net.png** | Running total of net change since the first year |
+| **..\_by\_tile.png** | Gained and lost per tile, as two panels on one scale (up to four tiles) |
+
+- Run **identify-areas-of-change** with **--merge** first, so hectares are
+  merged true area with overlaps counted once. Without merge summaries the
+  report uses the tile CSV sums, which count overlapping tiles twice; the
+  summary's **basis** column and the chart footnotes say which was used.
+- **--layer** must match the run. **--area-name** goes at the start of the
+  chart titles. Add **--no-charts** for the tables only.
+- Rerunning replaces the report files. Other files in the folder, such as
+  your own workbooks, are left alone.
+
+For Gisborne (two tiles, 2017 to 2025) the net loss was 3,484 ha, with net
+gains only in 2020-2021 and 2021-2022:
+
+| Years | Gained ha | Lost ha | Net ha |
+| --- | ---: | ---: | ---: |
+| 2017-2018 | 976 | 3,050 | -2,074 |
+| 2018-2019 | 2,552 | 3,117 | -565 |
+| 2019-2020 | 2,012 | 2,805 | -792 |
+| 2020-2021 | 3,159 | 2,596 | +563 |
+| 2021-2022 | 3,215 | 1,804 | +1,411 |
+| 2022-2023 | 1,099 | 1,894 | -794 |
+| 2023-2024 | 1,071 | 1,599 | -528 |
+| 2024-2025 | 801 | 1,507 | -706 |
 
 ## Viewing the results
 

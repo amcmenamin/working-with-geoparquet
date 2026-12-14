@@ -18,17 +18,35 @@ transitions CSV for one layer (default ``plantation_forest``). A combined
 ``all_tiles_<layer>_transitions_<year1>_<year2>.csv`` lists every tile's
 transitions, and the log ends with totals across all tiles.
 
+``--each-year`` (catalog only) runs every consecutive pair of catalog years
+instead of one pair: 2017-2018, 2018-2019 and so on. ``--year1`` and
+``--year2`` then limit the range and default to the catalog's first and last
+years. Each pair is written to its own ``change-<year1>-<year2>`` subfolder
+of ``--output-folder``, with its own log and combined CSV, and a summary of
+every pair is logged to ``identify_areas_of_change_each_year_<first>_<last>.log``.
+
+``--merge`` runs ``merge-change-polygons`` on each pair's output folder once
+its tiles are done, writing ``forest_change_<layer>_<year1>_<year2>.gpkg``
+there. A GeoPackage that exists is kept when no tile was processed, unless
+``--overwrite`` is given; otherwise it is rebuilt.
+
 Tiles whose outputs already exist are skipped unless ``--overwrite`` is
 given, so an interrupted run can be restarted. A tile that fails is logged
 and the run moves on; the exit code is 1 if any tile failed.
 
-Example::
+Examples::
 
     uv run identify-areas-of-change ^
       --catalog-path C:\\Data\\forests\\catalog\\nz_mainland\\forest-typology-catalogs-source_coop\\items.parquet ^
       --year1 2017 --year2 2025 ^
       --bbox 176.0 -39.0 177.0 -38.0 ^
       --output-folder C:\\Data\\forests\\change-2017-2025
+
+    uv run identify-areas-of-change ^
+      --catalog-path C:\\Data\\forests\\catalog\\nz_mainland\\forest-typology-catalogs-source_coop\\items.parquet ^
+      --each-year ^
+      --bbox 176.0 -39.0 177.0 -38.0 ^
+      --output-folder C:\\Data\\forests\\change-each-year
 """
 
 from __future__ import annotations
@@ -36,6 +54,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import logging
 import os
 import sys
 from collections import defaultdict
@@ -80,6 +99,11 @@ from src.forest_typology.identify_areas_of_change import (
     source_stem,
     tile_output_paths,
 )
+from src.forest_typology.merge_change_polygons import (
+    default_output_path,
+    merge_change_polygons,
+)
+from src.forest_typology.merge_change_polygons import logger as merge_logger
 from src.raster.classify_vrt_bands import rasterio_options
 
 
@@ -97,6 +121,25 @@ class TilePair:
     year2_source: str | Path
     footprint: BaseGeometry | None = None  # WGS84
     grid_mismatch: str | None = None
+
+
+@dataclass(frozen=True)
+class PairRun:
+    """What one year pair's run did."""
+
+    year1: int
+    year2: int
+    output_folder: Path
+    tiles: int
+    processed: int
+    skipped: int
+    failed: int
+    gained_ha: float
+    lost_ha: float
+    geopackage: Path | None = None
+    merged_gained_ha: float | None = None
+    merged_lost_ha: float | None = None
+    merge_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -208,6 +251,47 @@ def pairs_from_catalog(
         return TilePair(tile, href1, href2, footprint, mismatch)
 
     return _pair(items[0], items[1], build)
+
+
+def catalog_years(
+    catalog_path: str | Path, year_field: str = DEFAULT_CATALOG_YEAR_FIELD
+) -> list[int]:
+    """The distinct years in a catalog, sorted."""
+    path = Path(catalog_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Catalog GeoParquet not found: {path}")
+    if year_field not in pq.ParquetFile(path).schema_arrow.names:
+        raise ValueError(f"Catalog {path} has no {year_field!r} field")
+    years = pd.to_numeric(
+        pd.read_parquet(path, columns=[year_field])[year_field], errors="coerce"
+    )
+    return sorted(int(year) for year in years.dropna().unique())
+
+
+def consecutive_year_pairs(
+    years: Sequence[int], first: int | None = None, last: int | None = None
+) -> list[tuple[int, int]]:
+    """Pair each year with the next, from ``first`` to ``last`` inclusive.
+
+    ``first`` and ``last`` default to the first and last of ``years`` and
+    must be among them.
+    """
+    available = sorted(set(years))
+    listed = ", ".join(str(year) for year in available) or "(none)"
+    for bound in (first, last):
+        if bound is not None and bound not in available:
+            raise ValueError(f"Year {bound} is not in the catalog. Available years: {listed}")
+    low = available[0] if first is None and available else first
+    high = available[-1] if last is None and available else last
+    chosen = [year for year in available if low <= year <= high] if available else []
+    if len(chosen) < 2:
+        raise ValueError(f"Need at least two years for --each-year. Available years: {listed}")
+    return list(zip(chosen, chosen[1:]))
+
+
+def year_pair_folder(output_folder: str | Path, year1: int, year2: int) -> Path:
+    """``<output_folder>/change-<year1>-<year2>``."""
+    return Path(output_folder) / f"change-{year1}-{year2}"
 
 
 def _pair(first: Mapping, second: Mapping, build: Callable) -> TilePairs:
@@ -402,8 +486,25 @@ def _parser() -> argparse.ArgumentParser:
             f"than one (default: {', '.join(DEFAULT_ALLOWED_HOSTS)})."
         ),
     )
-    parser.add_argument("--year1", type=int, required=True, help="Earlier year.")
-    parser.add_argument("--year2", type=int, required=True, help="Later year.")
+    parser.add_argument(
+        "--year1",
+        type=int,
+        help="Earlier year. With --each-year: first year of the range (default: the catalog's first).",
+    )
+    parser.add_argument(
+        "--year2",
+        type=int,
+        help="Later year. With --each-year: last year of the range (default: the catalog's last).",
+    )
+    parser.add_argument(
+        "--each-year",
+        action="store_true",
+        help=(
+            "With --catalog-path: run every consecutive pair of catalog years "
+            "(2017-2018, 2018-2019, ...) between --year1 and --year2, each into "
+            "a change-<year1>-<year2> subfolder of --output-folder."
+        ),
+    )
     parser.add_argument(
         "--output-folder",
         type=Path,
@@ -474,22 +575,34 @@ def _parser() -> argparse.ArgumentParser:
         help="Also write each year's class and layer-mask TIFFs.",
     )
     parser.add_argument(
+        "--merge",
+        action="store_true",
+        help=(
+            "After the tiles, merge them with merge-change-polygons into "
+            "forest_change_<layer>_<year1>_<year2>.gpkg in the output folder "
+            "(each pair's subfolder with --each-year)."
+        ),
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Rebuild tiles whose outputs already exist; they are skipped by default.",
+        help=(
+            "Rebuild tiles whose outputs already exist, and with --merge the "
+            "GeoPackage; they are skipped by default."
+        ),
     )
     return parser
 
 
-def _load_pairs(arguments: argparse.Namespace) -> TilePairs:
+def _load_pairs(arguments: argparse.Namespace, year1: int, year2: int) -> TilePairs:
     folders = (arguments.year1_folder, arguments.year2_folder)
     if arguments.catalog_path is not None:
         if any(folders):
             raise ValueError("Give --catalog-path or the year folders, not both")
         tiles = pairs_from_catalog(
             arguments.catalog_path,
-            arguments.year1,
-            arguments.year2,
+            year1,
+            year2,
             pattern=arguments.pattern,
             year_field=arguments.catalog_year_field,
             href_field=arguments.catalog_href_field,
@@ -510,8 +623,103 @@ def _load_pairs(arguments: argparse.Namespace) -> TilePairs:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     arguments = parser.parse_args(argv)
-    year1, year2, layer_name = arguments.year1, arguments.year2, arguments.layer
-    output_folder = arguments.output_folder
+    if arguments.each_year:
+        return _run_each_year(parser, arguments)
+    if arguments.year1 is None or arguments.year2 is None:
+        parser.error("--year1 and --year2 are required unless --each-year is given")
+    run = _run_pair(
+        parser, arguments, arguments.year1, arguments.year2, arguments.output_folder
+    )
+    return 1 if run.failed or run.merge_failed else 0
+
+
+def _run_each_year(parser: argparse.ArgumentParser, arguments: argparse.Namespace) -> int:
+    """Run every consecutive catalog year pair into its own subfolder."""
+    if arguments.catalog_path is None or arguments.year1_folder or arguments.year2_folder:
+        parser.error("--each-year needs --catalog-path, without the year folders")
+    try:
+        year_pairs = consecutive_year_pairs(
+            catalog_years(arguments.catalog_path, arguments.catalog_year_field),
+            arguments.year1,
+            arguments.year2,
+        )
+    except (FileNotFoundError, ValueError) as error:
+        parser.error(str(error))
+
+    first, last = year_pairs[0][0], year_pairs[-1][1]
+    summary_log = (
+        arguments.output_folder / f"identify_areas_of_change_each_year_{first}_{last}.log"
+    )
+    start_counter = perf_counter()
+    configure_logging(logger, summary_log, stdout=True)
+    logger.info("Start time: %s", datetime.now().astimezone().isoformat(timespec="seconds"))
+    logger.info(
+        "Each year %s to %s: %s pairs (%s)",
+        first,
+        last,
+        len(year_pairs),
+        ", ".join(f"{y1}-{y2}" for y1, y2 in year_pairs),
+    )
+    close_logging(logger)
+
+    runs = [
+        _run_pair(
+            parser, arguments, year1, year2, year_pair_folder(arguments.output_folder, year1, year2)
+        )
+        for year1, year2 in year_pairs
+    ]
+
+    configure_logging(logger, summary_log, stdout=True)
+    try:
+        logger.info("Layer: %s", arguments.layer)
+        logger.info("Year pairs (tile sums, before merging):")
+        for run in runs:
+            logger.info(
+                "  %s-%s: gained %.2f ha, lost %.2f ha, net %+.2f ha; tiles %s "
+                "(processed %s, skipped %s, failed %s) -> %s",
+                run.year1,
+                run.year2,
+                run.gained_ha,
+                run.lost_ha,
+                run.gained_ha - run.lost_ha,
+                run.tiles,
+                run.processed,
+                run.skipped,
+                run.failed,
+                run.output_folder,
+            )
+            if run.merged_gained_ha is not None:
+                logger.info(
+                    "    merged: gained %.2f ha, lost %.2f ha, net %+.2f ha -> %s",
+                    run.merged_gained_ha,
+                    run.merged_lost_ha,
+                    run.merged_gained_ha - run.merged_lost_ha,
+                    run.geopackage,
+                )
+            elif run.merge_failed:
+                logger.info("    merge failed: see the pair's log")
+        failed = sum(run.failed for run in runs)
+        merge_failures = sum(run.merge_failed for run in runs)
+        logger.info("Failed tiles across all pairs: %s", failed)
+        if arguments.merge:
+            logger.info("Failed merges: %s", merge_failures)
+        failed += merge_failures
+        logger.info("End time: %s", datetime.now().astimezone().isoformat(timespec="seconds"))
+        logger.info("Elapsed time: %s", timedelta(seconds=perf_counter() - start_counter))
+    finally:
+        close_logging(logger)
+    return 1 if failed else 0
+
+
+def _run_pair(
+    parser: argparse.ArgumentParser,
+    arguments: argparse.Namespace,
+    year1: int,
+    year2: int,
+    output_folder: Path,
+) -> PairRun:
+    """Process every tile pair for one pair of years."""
+    layer_name = arguments.layer
     log_path = configure_logging(
         logger,
         output_folder / f"identify_areas_of_change_{year1}_{year2}.log",
@@ -529,7 +737,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             layer_code(layer_configs, layer_name)
             layer_code_lookup(layer_configs)
             class_names = load_class_names(arguments.classes_path)
-            tiles = _load_pairs(arguments)
+            tiles = _load_pairs(arguments, year1, year2)
             pairs = tiles.pairs
             found_count = len(pairs)
             area = None
@@ -637,11 +845,115 @@ def main(argv: Sequence[str] | None = None) -> int:
             skipped,
             failed,
         )
-        return 1 if failed else 0
+        hectares = {"gained": 0.0, "lost": 0.0}
+        for row in rows:
+            hectares[row["direction"]] = hectares.get(row["direction"], 0.0) + float(
+                row["hectares"]
+            )
+        run = PairRun(
+            year1=year1,
+            year2=year2,
+            output_folder=output_folder,
+            tiles=len(pairs),
+            processed=processed,
+            skipped=skipped,
+            failed=failed,
+            gained_ha=hectares["gained"],
+            lost_ha=hectares["lost"],
+        )
+        if arguments.merge:
+            run = _merge_pair(run, arguments, class_names, has_tiles=bool(tile_csvs))
+        return run
     finally:
         logger.info("End time: %s", datetime.now().astimezone().isoformat(timespec="seconds"))
         logger.info("Elapsed time: %s", timedelta(seconds=perf_counter() - start_counter))
         close_logging(logger)
+
+
+def _sum_merged(rows) -> dict[str, float]:
+    merged = {"gained": 0.0, "lost": 0.0}
+    for row in rows:
+        direction = str(row["direction"])
+        merged[direction] = merged.get(direction, 0.0) + float(row["merged_ha"])
+    return merged
+
+
+def _merged_hectares(summary_csv: Path) -> dict[str, float] | None:
+    """Merged gained and lost hectares from a merge summary CSV, if readable."""
+    try:
+        with summary_csv.open(newline="", encoding="utf-8") as file:
+            return _sum_merged(csv.DictReader(file))
+    except (OSError, KeyError, ValueError):
+        return None
+
+
+def _merge_pair(
+    run: PairRun,
+    arguments: argparse.Namespace,
+    class_names: Mapping[str, str],
+    *,
+    has_tiles: bool,
+) -> PairRun:
+    """Merge one pair's tiles into its GeoPackage, logging to the pair's log."""
+    output = default_output_path(run.output_folder, arguments.layer, run.year1, run.year2)
+    if not has_tiles:
+        logger.warning("Merge: no finished tiles to merge")
+        return run
+    if output.exists() and not run.processed and not arguments.overwrite:
+        logger.info("Merge: %s exists and no tile changed; kept", output)
+        merged = _merged_hectares(output.with_name(f"{output.stem}_summary.csv"))
+        return replace(
+            run,
+            geopackage=output,
+            merged_gained_ha=merged["gained"] if merged else None,
+            merged_lost_ha=merged["lost"] if merged else None,
+        )
+    if run.failed:
+        logger.warning("Merge: %s tile(s) failed and are not in the GeoPackage", run.failed)
+    logger.info("Merge: merging tiles into %s", output)
+    merge_start = perf_counter()
+    # Send the merge module's messages to this pair's log as well.
+    merge_logger.setLevel(logging.INFO)
+    merge_logger.propagate = False
+    for handler in logger.handlers:
+        merge_logger.addHandler(handler)
+    try:
+        result = merge_change_polygons(
+            run.output_folder,
+            run.year1,
+            run.year2,
+            layer_name=arguments.layer,
+            output_path=output,
+            class_names=class_names,
+            overwrite=True,
+        )
+    except Exception as error:  # the tiles are still there; report and go on
+        logger.error("Merge: failed: %s", error)
+        return replace(run, merge_failed=True)
+    finally:
+        for handler in logger.handlers:
+            merge_logger.removeHandler(handler)
+    merged = _sum_merged(result.summary)
+    logger.info(
+        "Merge: %s (%s: %s features, %s: %s features); merged gained %.2f ha, "
+        "lost %.2f ha; overlapping tiles disagree on %.2f ha; took %s",
+        result.output_path,
+        result.layers.change,
+        result.change_features,
+        result.layers.transition,
+        result.transition_features,
+        merged["gained"],
+        merged["lost"],
+        result.disagreement_ha,
+        timedelta(seconds=round(perf_counter() - merge_start)),
+    )
+    logger.info("Merge summary CSV: %s", result.summary_csv_path)
+    return replace(
+        run,
+        geopackage=result.output_path,
+        merged_gained_ha=merged["gained"],
+        merged_lost_ha=merged["lost"],
+    )
 
 
 if __name__ == "__main__":

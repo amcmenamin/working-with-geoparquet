@@ -13,9 +13,7 @@ from src.forest_typology.classify_and_export_forest_typology import (
 )
 from src.forest_typology.identify_areas_of_change import identify_areas_of_change
 from src.forest_typology.merge_change_polygons import (
-    CHANGE_LAYER,
-    SUMMARY_LAYER,
-    TRANSITION_LAYER,
+    output_layers,
     find_tile_rasters,
     main,
     merge_change_polygons,
@@ -24,6 +22,10 @@ from test_identify_areas_of_change import YEAR1_WINNERS, YEAR2_WINNERS, _write_y
 
 
 LAYERS = load_layer_configs(DEFAULT_LAYERS_PATH)
+NAMES = output_layers("plantation_forest")
+CHANGE_LAYER = NAMES.change
+TRANSITION_LAYER = NAMES.transition
+SUMMARY_LAYER = NAMES.summary
 UTM59S = "+proj=utm +zone=59 +south +datum=WGS84 +units=m +no_defs"
 CLASS_NAMES = {"plantation_forest": "Plantation forest", "other_land": "OtherLand"}
 
@@ -50,7 +52,11 @@ def test_merge_writes_change_transition_and_summary(tmp_path: Path) -> None:
 
     result = merge_change_polygons(folder, 2017, 2025, class_names=CLASS_NAMES)
 
-    assert result.output_path == folder / "plantation_forest_change_2017_2025.gpkg"
+    assert result.output_path == folder / "forest_change_plantation_forest_2017_2025.gpkg"
+    assert result.layers == NAMES
+    assert CHANGE_LAYER == "forest_change_plantation_forest"
+    assert TRANSITION_LAYER == "forest_transition_plantation_forest"
+    assert SUMMARY_LAYER == "forest_transition_summary_plantation_forest"
     layers = dict(pyogrio.list_layers(result.output_path))
     assert layers == {CHANGE_LAYER: "Polygon", TRANSITION_LAYER: "Polygon", SUMMARY_LAYER: None}
 
@@ -140,3 +146,10 @@ def test_main_protects_existing_output(tmp_path: Path) -> None:
         encoding="utf-8"
     )
     assert "Transitions, true area" in log
+
+
+def test_missing_layer_error_names_the_runs_in_the_folder(tmp_path: Path) -> None:
+    folder = _change_outputs(tmp_path)  # plantation_forest, 2017-2025
+
+    with pytest.raises(ValueError, match="this folder has --layer plantation_forest --year1 2017 --year2 2025"):
+        merge_change_polygons(folder, 2017, 2025, layer_name="primary_forest")

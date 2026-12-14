@@ -30,6 +30,7 @@ src/
     ├── run_identify_areas_of_change.py
     ├── identify_areas_of_change.py
     ├── merge_change_polygons.py
+    ├── report_each_year_change.py
     └── config/*.yml
 ```
 
@@ -142,7 +143,13 @@ the WGS84 footprint and flags differing **proj:** grids) or
 **pairs\_from\_folders()** (VRTs by name), filters them with
 **load\_area\_of\_interest()** and **select\_intersecting()** (footprint
 intersects the area; folder footprints come from **raster\_footprint()**),
-skips finished tiles, logs per-tile failures and writes the combined CSV. The
+skips finished tiles, logs per-tile failures and writes the combined CSV
+(**\_run\_pair()**, which returns a **PairRun**). **--each-year** gets the
+catalog's years with **catalog\_years()**, pairs them with
+**consecutive\_year\_pairs()** and runs each pair into
+**year\_pair\_folder()** (**change-\<y1\>-\<y2\>**). **--merge** calls
+**\_merge\_pair()**, which runs **merge\_change\_polygons()** on the pair's
+folder and sends the merge module's log messages to the pair's log. The
 processing for one tile is in **identify\_areas\_of\_change.py**:
 
 | Function | Purpose |
@@ -153,12 +160,21 @@ processing for one tile is in **identify\_areas\_of\_change.py**:
 | **tile\_output\_paths()** | Output file names for a tile, layer and pair of years |
 | **write\_transitions\_csv()** | One row per transition code |
 
+**report\_each\_year\_change.py** (**report-each-year-change**) reads an
+**--each-year** folder: **find\_year\_pair\_folders()** finds the
+**change-\<y1\>-\<y2\>** subfolders, **combine\_each\_year()** builds the
+summary, transitions and by-tile tables (merged hectares, or tile sums when a
+merge summary is missing), **write\_tables()** writes the CSVs and workbook,
+and **draw\_charts()** the matplotlib bar charts.
+
 **merge\_change\_polygons.py** (**merge-change-polygons**) polygonizes each
 tile's change and transition rasters in their own grid
 (**polygonize\_changed()**, changed cells only), reprojects them to EPSG:2193,
 merges same-value polygons with **merge\_polygons()** and writes
-**forest\_change**, **forest\_transition** and the non-spatial
-**forest\_transition\_summary** table. Layer names for transition codes come
+**forest\_change\_\<layer\>**, **forest\_transition\_\<layer\>** and the
+non-spatial **forest\_transition\_summary\_\<layer\>** table
+(**output\_layers()**), in **forest\_change\_\<layer\>\_\<year1\>\_\<year2\>.gpkg**
+(**default\_output\_path()**). Layer names for transition codes come
 from the transition rasters' **layer\_code\_N** tags. **true\_area\_ha()**
 divides NZTM areas by NZTM's areal scale factor at each centroid, and
 **tile\_areal\_scale()** does the same for each tile's UTM grid in the
@@ -299,6 +315,7 @@ uv run pytest
 | **test\_add\_forest\_class\_name.py** | **add\_forest\_class\_name** |
 | **test\_identify\_areas\_of\_change.py** | **identify\_areas\_of\_change** |
 | **test\_merge\_change\_polygons.py** | **merge\_change\_polygons**: layers, attributes, cross-tile joins, overlap counted once, summary |
+| **test\_report\_each\_year\_change.py** | **report\_each\_year\_change**: pair folders, merged and tile-sum totals, tables, workbook and charts |
 | **test\_run\_identify\_areas\_of\_change.py** | **run\_identify\_areas\_of\_change**: folder and catalog pairing, grid check, bbox and AOI selection, skip, failures, combined CSV |
 | **test\_split\_polygon\_scripts.py** | **merge\_polygons**, **smooth\_polygons**, **crs**, folder merge |
 | **test\_merge\_and\_smooth\_polygons.py** | Merge and smooth used together |

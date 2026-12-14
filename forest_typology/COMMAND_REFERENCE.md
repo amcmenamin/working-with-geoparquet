@@ -10,7 +10,8 @@ For a tour of the tools see **README.md**. For the Forest Typology workflow see
 - Raster commands: **rasterbands-to-geoparquet**, **raster-to-bands**,
   **raster-polygonize**, **create-single-tiff-vrt**, **classify-vrt-bands**
 - Forest Typology commands: **classify-and-export**, **add-forest-class-name**,
-  **identify-areas-of-change**, **merge-change-polygons**
+  **identify-areas-of-change**, **merge-change-polygons**,
+  **report-each-year-change**
 - Vector commands: **merge-polygons**, **smooth-polygons**,
   **reproject-geopackage**
 
@@ -204,9 +205,11 @@ classifies both years in memory and records where one layer changed. See
 | **--catalog-href-field** | **assets** | Catalog column holding **data.href** or URL strings |
 | **--catalog-tile-field** | **forty:tile\_id** | Catalog column used to pair years; without it, the TIFF file name is used |
 | **--allowed-host** | **data.source.coop** | Host catalog URLs may use, HTTPS only. Repeat for more |
-| **--year1** | required | Earlier year |
-| **--year2** | required | Later year |
+| **--year1** | required, except with **--each-year** | Earlier year. With **--each-year**: first year of the range (default: the catalog's first) |
+| **--year2** | required, except with **--each-year** | Later year. With **--each-year**: last year of the range (default: the catalog's last) |
+| **--each-year** | off | Catalog only: run every consecutive pair of catalog years from **--year1** to **--year2**, each into **\<output-folder\>/change-\<y1\>-\<y2\>** |
 | **--output-folder** | required | Folder for the outputs and the log |
+| **--merge** | off | After the tiles, run **merge-change-polygons** into **forest\_change\_\<layer\>\_\<y1\>\_\<y2\>.gpkg** in the output folder (each pair's subfolder with **--each-year**) |
 | **--bbox** | | **MINX MINY MAXX MAXY** in WGS84 degrees: only tiles intersecting this box |
 | **--aoi-path** | | Vector file: only tiles intersecting its features. Not with **--bbox** |
 | **--aoi-layer** | | Layer to read from **--aoi-path** |
@@ -217,7 +220,7 @@ classifies both years in memory and records where one layer changed. See
 | **--bands** | **1 2 4 5 6 7** | Bands to compare |
 | **--minimum-confidence** | **130** | Minimum winning score; cells below it are nodata |
 | **--keep-intermediate** | off | Also write each year's class and layer-mask TIFFs |
-| **--overwrite** | off | Rebuild tiles whose outputs already exist |
+| **--overwrite** | off | Rebuild tiles whose outputs already exist, and the GeoPackage with **--merge** |
 
 Outputs per tile, where **\<tile\>\_\<layer\>** is, for example,
 **raster\_59G\_20\_11\_12\_plantation\_forest**:
@@ -234,7 +237,13 @@ writes **all\_tiles\_\<layer\>\_transitions\_\<y1\>\_\<y2\>.csv** and
 footprint intersects **--bbox** or **--aoi-path**, and are processed whole.
 Catalog pairs whose grids differ fail without being read. Tiles with all
 three outputs are skipped unless **--overwrite** is given. A failed tile is logged and the
-run continues; the exit code is then **1**.
+run continues; the exit code is then **1**. With **--each-year**, each pair
+writes the usual outputs to its own **change-\<y1\>-\<y2\>** subfolder, and
+**identify\_areas\_of\_change\_each\_year\_\<first\>\_\<last\>.log** in
+**--output-folder** lists the gained, lost and net hectares for every pair.
+With **--merge**, an existing GeoPackage is kept when no tile was processed
+(unless **--overwrite**), and otherwise rebuilt. A failed merge sets the exit
+code to **1**.
 
 ---
 
@@ -249,19 +258,53 @@ NZTM2000 (EPSG:2193). See **CHANGE\_DETECTION\_GUIDE.md**.
 | **--year1** | required | Earlier year, as in the tile names |
 | **--year2** | required | Later year, as in the tile names |
 | **--layer** | **plantation\_forest** | Layer the tiles were run for |
-| **--output-path** | **\<input-folder\>/\<layer\>\_change\_\<year1\>\_\<year2\>.gpkg** | Output GeoPackage |
+| **--output-path** | **\<input-folder\>/forest\_change\_\<layer\>\_\<year1\>\_\<year2\>.gpkg** | Output GeoPackage |
 | **--classes-path** | **src/forest\_typology/config/forest\_band\_class.yml** | Class names for the transition layer |
 | **--simplify-tolerance** | **0** | Coverage-simplify the merged polygons by this many metres |
 | **--overwrite** | off | Replace an existing output |
 
-Layers: **forest\_change** (**value** 1 gained, -1 lost), **forest\_transition**
-(**value** is the transition code, with layer and class names) and the table
-**forest\_transition\_summary**, also written as **\<output-stem\>\_summary.csv**.
+Layers, each ending in the forest typology layer: **forest\_change\_\<layer\>**
+(**value** 1 gained, -1 lost), **forest\_transition\_\<layer\>** (**value** is
+the transition code, with layer and class names) and the table
+**forest\_transition\_summary\_\<layer\>**, also written as
+**\<output-stem\>\_summary.csv**.
 Every changed patch is kept. Tiles are polygonized in their own grid,
 reprojected and merged where polygons of the same value touch or overlap.
 **area\_ha** is true (ellipsoidal) area. The log,
 **merge\_change\_polygons\_\<layer\>\_\<year1\>\_\<year2\>.log**, is written in the
 input folder.
+
+---
+
+## report-each-year-change
+
+Combines the CSVs of an **identify-areas-of-change --each-year** run into
+tables, a workbook and bar charts, saved in the top folder. See
+**CHANGE\_DETECTION\_GUIDE.md**.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-folder** | required | The **--output-folder** of the **--each-year** run, holding the **change-\<y1\>-\<y2\>** subfolders |
+| **--layer** | **plantation\_forest** | Layer the run tracked |
+| **--area-name** | none | Name at the start of chart titles, such as **Gisborne** |
+| **--no-charts** | off | Write the tables only |
+
+Outputs, with **\<stem\>** = **\<layer\>\_each\_year\_\<first\>\_\<last\>**:
+
+| File | Contents |
+| --- | --- |
+| **\<stem\>\_summary.csv** | One row per year pair: gained, lost, net, cumulative net and turnover hectares, tile sums and **basis** |
+| **\<stem\>\_transitions.csv** | Every transition code for every pair |
+| **\<stem\>\_by\_tile.csv** | Gained, lost and net hectares per tile and pair |
+| **\<stem\>\_by\_tile\_transitions.csv** | Every tile CSV row, stacked |
+| **\<stem\>.xlsx** | The four tables as sheets |
+| **\<stem\>\_gained\_lost.png**, **\_net.png**, **\_cumulative\_net.png**, **\_by\_tile.png** | Bar charts |
+
+Hectares are the merged areas from **--merge** (**basis** **merged**). If any
+pair has no merge summary, every pair uses the tile CSV sums instead
+(**basis** **tile sums**), which count overlapping tiles twice. The by-tile
+chart is drawn for up to four tiles. The log is
+**report\_each\_year\_change\_\<layer\>.log** in the input folder.
 
 ---
 
