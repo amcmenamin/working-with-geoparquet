@@ -28,6 +28,7 @@ classify-vrt-bands = "src.raster.classify_vrt_bands:main"
 # vector
 merge-polygons = "src.vector.merge_polygons:main"
 smooth-polygons = "src.vector.smooth_polygons:main"
+split-polygons = "src.vector.split_polygons:main"
 reproject-geopackage = "src.vector.reproject_geopackage:main"
 # forest typology
 classify-and-export = "src.forest_typology.run_classify_and_export:main"

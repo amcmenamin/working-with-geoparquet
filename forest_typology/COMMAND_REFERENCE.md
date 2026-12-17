@@ -13,7 +13,7 @@ For a tour of the tools see **README.md**. For the Forest Typology workflow see
   **identify-areas-of-change**, **merge-change-polygons**,
   **report-each-year-change**
 - Vector commands: **merge-polygons**, **smooth-polygons**,
-  **reproject-geopackage**
+  **split-polygons**, **reproject-geopackage**
 
 ## Raster source options
 
@@ -358,6 +358,7 @@ attributes are kept.
 | **--tolerance** | **0** | Coverage simplification before smoothing, in metres. The same step as **merge-polygons --simplify-tolerance** |
 | **--smoothing-iterations** | **1** | Chaikin passes. **0** simplifies only |
 | **--processing-crs** | **EPSG:2193** | Metric CRS used when a layer's CRS is not in metres. Output returns to each layer's source CRS |
+| **--max-vertices** | off | After smoothing, split any polygon with more vertices than this, as **split-polygons** does. Use **250000** for ArcGIS Pro |
 | **--overwrite** | off | Replace matching output layers |
 
 Simplify in one place only. If you used **merge-polygons --simplify-tolerance**,
@@ -370,6 +371,39 @@ Each iteration roughly doubles the vertex count. Classes are smoothed
 independently, so small gaps or overlaps can appear between them.
 
 Log: **\<output-stem\>\_smooth\_polygons.log**.
+
+## split-polygons
+
+Splits any polygon with more than **--max-vertices** vertices into pieces under
+that limit. ArcGIS Pro recommends at most 250,000 vertices per polygon, and a
+merged national forest class can hold millions. Smaller features are copied
+unchanged.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| **--input-path** | required | Input GeoPackage |
+| **--output-path** | required | Output GeoPackage; must end in **.gpkg**. Created if needed, otherwise the layers are added to it |
+| **--input-layer** | all layers | Process one layer |
+| **--output-layer** | **\<input-layer\>\_split** | Output layer name, with **--input-layer** only |
+| **--max-vertices** | **250000** | Most vertices per output feature |
+| **--overwrite** | off | Replace matching output layers |
+
+How it splits:
+
+- A polygon over the limit is cut in half across the longer side of its
+  bounding box, and each half again, until every piece is under the limit
+  (like PostGIS **ST\_Subdivide**).
+- The fragments of one half are kept together as a MultiPolygon, so a cut
+  adds few features. Layers that gain a split piece are written as
+  MultiPolygon.
+- Every piece keeps the source feature's attributes. Total area is
+  unchanged, and pieces meet edge to edge along straight cut lines.
+- Smoothing can leave a polygon slightly self-intersecting. A piece that comes
+  out invalid is repaired with **make\_valid()**.
+
+To split as part of smoothing instead, use **smooth-polygons --max-vertices**.
+
+Log: **\<output-stem\>\_split\_polygons.log**.
 
 ## reproject-geopackage
 

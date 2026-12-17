@@ -175,3 +175,71 @@ national total.
 A tile whose three rasters all exist is kept, and its hectares are re-read
 into the summary, unless **--overwrite** is given. If any of the three is
 missing, all three are written again.
+
+## Compare ForTy forest with topographic vegetation
+
+**forest\_vegetation\_difference.py** runs three steps, each a subcommand.
+Every output is one **uint8** GeoTIFF per tile on that tile's ForTy grid
+(nodata **0**, or **255** for the forest rasters), so a cell lines up with the same cell in every other output
+and in the ForTy bands. Each step writes a CSV of hectares per tile and a log
+beside its rasters, and keeps existing outputs unless **--overwrite** is given.
+**--tile-pattern** limits a step to some tiles; **--workers** (default 8) sets
+how many tiles run at once.
+
+**1. forest**: the raster form of
+`binary_classify_vrt_extract.py --band 6 --threshold 75`. A cell is **1**
+where band 6 of the tile VRT is ≤ 75, **0** where it is above, and **255**
+(nodata) where ForTy has no data. ForTy has no data over the sea and beyond
+the edge of each UTM zone (a neighbouring tile covers that ground), so "not
+forest" and "no data" are kept apart, as in ForTy itself.
+
+```powershell
+uv run python utils\forest_vegetation_difference.py forest `
+  --vrt-folder C:\Data\forests\forest-typology-2025 `
+  --output-folder C:\Data\forests\forest-nz-2025
+```
+
+Use **--band** and **--threshold** for another band or cut-off. The
+**forty\_nodata\_ha** column of **forest\_summary.csv** counts cells with no
+ForTy data.
+
+**2. vegetation**: merges the three **vegetation\_to\_raster.py** class
+rasters into **vegetation\raster\_60H\_20\_4\_12\_vegetation.tif** in the same folder. A
+cell is **1** where any class is present, otherwise nodata.
+
+```powershell
+uv run python utils\forest_vegetation_difference.py vegetation `
+  --vegetation-folder C:\Data\forests\vegetation-raster
+```
+
+**3. compare**: writes **raster\_60H\_20\_4\_12\_difference.tif** for every tile that has
+both rasters:
+
+| Value | ForTy forest raster (part 1) | Topo vegetation raster (part 2) | Meaning |
+| --- | --- | --- | --- |
+| 0 (nodata) | 0 or 255 | 0 | Neither source has forest or vegetation here. Transparent in GIS. |
+| 1 | 1 (forest) | 0 | **ForTy only**: ForTy says forest (band 6 ≤ 75), but the topo vegetation layer has no exotic or native polygon. Possibly new planting, regrowth, scrub (not one of the three topo classes), or a ForTy false positive. |
+| 2 | 0 (not forest) | 1 | **Topo only**: the topo layer maps vegetation, but ForTy has valid data that is not forest (band 6 > 75). Possibly harvested or cleared since the topo capture, or a ForTy miss. |
+| 3 | 1 (forest) | 1 | **Both agree**: forest in ForTy and vegetation in topo. |
+| 4 | 255 (no data) | 1 | **No comparison**: topo vegetation where ForTy has no data. Not a disagreement; see below. |
+
+Values **1** and **2** are the differences. **3** is agreement. **0** and
+**4** are left out of the comparison.
+
+The **difference\_summary.csv** columns give the hectares of each value per
+tile: **forest\_only\_ha** (1), **vegetation\_only\_ha** (2), **both\_ha** (3)
+and **vegetation\_no\_forty\_ha** (4). The same value list is saved in each
+raster's **values** tag (`gdalinfo` shows it). To show only the differences in
+GIS, give the raster a unique-values style and hide 3 and 4.
+
+```powershell
+uv run python utils\forest_vegetation_difference.py compare `
+  --forest-folder C:\Data\forests\forest-nz-2025 `
+  --vegetation-folder C:\Data\forests\vegetation-raster `
+  --output-folder C:\Data\forests\forest-vegetation-difference-2025
+```
+
+Value 4 is not a disagreement: ForTy has nothing to compare there, and the
+neighbouring tile in the next UTM zone covers that ground. The compare step
+needs forest rasters with nodata 255; rerun **forest** with **--overwrite**
+if it reports otherwise.

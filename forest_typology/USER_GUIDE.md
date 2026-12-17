@@ -313,6 +313,37 @@ Things to know before smoothing:
   coverage.
 - **--processing-crs** must be a projected CRS in metres.
 
+### Polygons too big for ArcGIS Pro
+
+ArcGIS Pro recommends no more than 250,000 vertices per polygon. Merged
+national classes go well over that, and smoothing doubles the count with each
+iteration. In the 2025 smoothed output, ten polygons are over the limit; the
+largest primary forest polygon has 5.66 million vertices. QGIS handles them,
+but ArcGIS Pro may draw or edit them slowly or fail.
+
+Add **--max-vertices 250000** to split them as the last part of smoothing:
+
+```powershell
+uv run smooth-polygons `
+  --input-path C:\Data\forests\forest-typology-2017\merge\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2017\smooth\forests.gpkg `
+  --smoothing-iterations 2 `
+  --max-vertices 250000
+```
+
+Or split a GeoPackage you have already smoothed:
+
+```powershell
+uv run split-polygons `
+  --input-path C:\Data\forests\forest-typology-2025\smooth\forests.gpkg `
+  --output-path C:\Data\forests\forest-typology-2025\smooth\forests_split.gpkg
+```
+
+Each big polygon becomes a few pieces cut along straight north-south or
+east-west lines. The pieces keep the attributes, and the total area does not
+change. To show one class without the cut lines, style it with no outline, or
+dissolve by **value** in the GIS.
+
 ## Step 4: Reproject
 
 Reproject the result to the coordinate system you need, such as NZTM2000

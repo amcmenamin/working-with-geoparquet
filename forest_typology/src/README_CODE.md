@@ -22,6 +22,7 @@ src/
 │   ├── crs.py
 │   ├── merge_polygons.py
 │   ├── smooth_polygons.py
+│   ├── split_polygons.py
 │   └── reproject_geopackage.py
 └── forest_typology/   the ForTy workflow
     ├── run_classify_and_export.py
@@ -255,6 +256,27 @@ replaces every corner with two points, at 25% and 75% along each edge, which
 roughly doubles the vertex count. **smooth\_polygons()** simplifies first, then
 smooths in the same CRS rule: the source CRS when metric, otherwise the
 processing CRS.
+
+**Splitting large polygons** (**split\_polygons.py**). **split\_geometry()**
+halves a polygon across the longer side of its bounds until each piece has at
+most **max\_vertices** coordinates, keeping each half's fragments together as
+one MultiPolygon. Clipping a polygon with thousands of holes is slow in GEOS
+(83 s for one cut of the 5.66 million vertex primary forest polygon), because
+it matches every hole to a piece. So the outer ring and the holes are clipped
+separately with **clip\_by\_rect()**, and each hole piece is put back into the
+shell piece that contains it via an **STRtree** (0.2 s for the same cut).
+Holes a cut passes through share an edge with their shell, so they are
+subtracted instead, as are holes that cross their shell's edge.
+
+Smoothed polygons can be invalid, and **clip\_by\_rect()** on a
+self-intersecting ring can return the whole rectangle. So each invalid ring is
+repaired on its own first (about 30 s for the biggest outer ring, against over
+six minutes for **make\_valid()** on the whole polygon with its holes). A
+repaired outer ring can come back with holes of its own; they join the
+polygon's holes, otherwise their area is counted as forest. The pieces' total
+area is checked against the input's and a warning is logged if they differ.
+**split\_polygons()** applies this to the features of a GeoDataFrame over the
+limit and copies their attributes to each piece.
 
 ## Python API examples
 

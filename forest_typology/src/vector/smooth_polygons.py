@@ -24,6 +24,7 @@ from src.vector.geopackage_processing import (
     process_geopackage,
 )
 from src.vector.crs import is_metric, metric_crs, simplify_polygons_metric
+from src.vector.split_polygons import split_polygons
 
 
 def smooth_geometry(geometry: BaseGeometry, iterations: int) -> BaseGeometry:
@@ -107,18 +108,26 @@ class GeoPackagePolygonSmoother:
     overwrite: bool = False
     input_layer: str | None = None
     output_layer: str | None = None
+    max_vertices: int | None = None
 
     def smooth(self) -> GeoPackageProcessResult:
-        """Smooth selected layers atomically."""
-        return process_geopackage(
-            self.input_path,
-            self.output_path,
-            lambda polygons: smooth_polygons(
+        """Smooth selected layers atomically, then split any over max_vertices."""
+
+        def process(polygons: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+            output = smooth_polygons(
                 polygons,
                 tolerance=self.tolerance,
                 iterations=self.iterations,
                 processing_crs=self.processing_crs,
-            ),
+            )
+            if self.max_vertices:
+                output = split_polygons(output, self.max_vertices)
+            return output
+
+        return process_geopackage(
+            self.input_path,
+            self.output_path,
+            process,
             input_layer=self.input_layer,
             output_layer=self.output_layer,
             selected_output_suffix="_smoothed",
@@ -164,6 +173,14 @@ def _parser() -> argparse.ArgumentParser:
             "(default: EPSG:2193). Output retains each layer's source CRS."
         ),
     )
+    parser.add_argument(
+        "--max-vertices",
+        type=int,
+        help=(
+            "After smoothing, split any polygon with more vertices than this "
+            "(ArcGIS Pro recommends at most 250000). Off by default."
+        ),
+    )
     parser.add_argument("--overwrite", action="store_true")
     return parser
 
@@ -186,6 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             overwrite=args.overwrite,
             input_layer=args.input_layer,
             output_layer=args.output_layer,
+            max_vertices=args.max_vertices,
         ).smooth()
     except (FileNotFoundError, FileExistsError, ValueError) as error:
         logger.error("%s", error)

@@ -50,6 +50,7 @@ command to list its options.
 | **report-each-year-change** | Forest Typology: combine an **--each-year** run's CSVs into tables, a workbook and bar charts |
 | **merge-polygons** | Dissolve touching polygons of the same class, optionally simplifying |
 | **smooth-polygons** | Simplify and Chaikin-smooth polygon boundaries |
+| **split-polygons** | Split polygons over a vertex limit (ArcGIS Pro: 250,000) into pieces |
 | **reproject-geopackage** | Reproject every layer of a GeoPackage |
 
 The code in **src** is grouped by purpose:
